@@ -1,0 +1,51 @@
+-- Copyright 2026 The cssparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Theorems for programs that use the crate: what `serialize_string`, `serialize_identifier` and `serialize_name`
+-- write is read back as the same value, and the text after it is left as it was. So a value can't end its string
+-- or identifier early and become CSS of its own.
+
+from Rattle.cssparser.specs.Laws.RoundTrip use Clean, Stop
+from Rattle.cssparser.specs.Laws.Every use Bytes, Fixed, fix_nul, fixed_every, ident_every, name_every, string_every
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from Rattle.cssparser.specs.Lex use lex, tokens
+from Rattle.cssparser.specs.Tokens use Tok, ident, name, plain, quoted, token, token_at
+from Rattle.cssparser.specs.Write use css, write_identifier, write_name, write_string
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use List, Some, [], length, ℕ, ◌++◌, ◌<◌, ◌∷◌, ◌≡◌
+from std.Path use ap, refl, ◌∙◌
+
+pub from Rattle.cssparser.specs.Laws.RoundTrip use Clean, Stop
+pub from Rattle.cssparser.specs.Laws.Every use Bytes, Fixed, fix_nul, fix_clean, text_bytes
+
+-- `Bytes v` holds for every text: `text_bytes`. `fix_nul v` is `v` with each NUL as U+FFFD, which is how CSS Syntax 3
+-- reads a NUL; for a text with no NUL it is the text itself: `fix_clean`.
+
+-- Every text, written as a string and read back, is the same text, and the text after it is left as it was.
+pub string_round_trip : (v s : List ℕ) → Bytes v → token (write_string v ++ s) ≡ Some (quoted (fix_nul v), s)
+string_round_trip = string_every
+
+-- Every nonempty text, written as an identifier and read back, is the same text, if what follows doesn't go on
+-- with it.
+pub identifier_round_trip : (v s : List ℕ) → Bytes v → 0 < length v → Stop s
+    → token (write_identifier v ++ s) ≡ Some (ident (fix_nul v), s)
+identifier_round_trip = ident_every
+
+pub name_round_trip : (v s : List ℕ) → Bytes v → Stop s → name plain (write_name v ++ s) ≡ (fix_nul v, s)
+name_round_trip = name_every
+
+-- Each of the 16 tokens whose text is fixed (`:`, `;`, `,`, the five matches, CDO, CDC, the brackets), written by
+-- `to_css` and read back, is the same token, whatever follows.
+pub fixed_round_trip : (k : Tok) → Fixed k → (w s : List ℕ) → css k ≡ Some w → token (w ++ s) ≡ Some (k, s)
+fixed_round_trip = fixed_every
+
+pub lex_nil : (f : ℕ) → lex f [] ≡ []
+lex_nil zero = refl
+lex_nil (suc f) = refl
+
+-- A text that is one token and nothing after it has that one token.
+pub one_token : (s : List ℕ) (k : Tok) → token s ≡ Some (k, []) → tokens s ≡ k ∷ []
+one_token [] k e = cc (e)
+one_token (c ∷ r) k e =
+    let t : token_at c r ≡ (k, []) = cc (e) in
+    ap (λ p. p.0 ∷ lex (length r) p.1) t ∙ ap (λ l. k ∷ l) (lex_nil (length r))

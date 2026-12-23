@@ -1,0 +1,322 @@
+-- Copyright 2026 The cssparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The name reader: each branch of its loop keeps `NameAt`.
+from RattleGenerated.Prelude use ThisTarget
+mod Names ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Text.Str use IsBoundary, between, is_utf8
+from Rattle.cssparser.specs use
+    NameAt, after_skip, and_false, cr, esc_of, escape_newline, escape_other, escape_value, escaped, fffd, hex,
+    hex_ascii, hex_small, hex_value, hexing, jump, name, name_bs_end, name_bs_esc, name_bs_hex, name_char, name_end,
+    name_flush, name_more, name_nul, name_or_first, name_skip, name_stop, pending, plain, pre, resume, run, skips,
+    ws13, ws_ascii
+from Rattle.cssparser.specs.Text use between_empty, boundary_after, boundary_ascii, boundary_at, drop_end
+from Rattle.cssparser.specs.Tokens use is_hex, is_name, is_newline, is_ws, valid_escape
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, drop, eqb, false, inl, inr, length, ltb, true, ℕ, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌,
+    ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.List use get_or
+from native.Nat use pow-suc
+from std.List use append-nil
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- ---- Moving the parts of the state
+
+pub na_tr : (s t w0 : List ℕ) (from : ℕ) (w w' : List ℕ) (i i' start start' kind kind' k k' v v' : ℕ)
+    → w ≡ w' → i ≡ i' → start ≡ start' → kind ≡ kind' → k ≡ k' → v ≡ v'
+    → NameAt s t w0 from w i start kind k v → NameAt s t w0 from w' i' start' kind' k' v'
+na_tr s t w0 from w w' i i' start start' kind kind' k k' v v' ew ei es ekind ek ev n =
+    subst (λ x. NameAt s t w0 from w' i' start' kind' k' x) ev
+      (subst (λ x. NameAt s t w0 from w' i' start' kind' x v) ek
+        (subst (λ x. NameAt s t w0 from w' i' start' x k v) ekind
+          (subst (λ x. NameAt s t w0 from w' i' x kind k v) es
+            (subst (λ x. NameAt s t w0 from w' x start kind k v) ei
+              (subst (λ x. NameAt s t w0 from x i start kind k v) ew n)))))
+
+restart : (t w : List ℕ) (i j : ℕ) (a b x : List ℕ × List ℕ) → pre (w ++ between t i i) a ≡ x → a ≡ b
+    → pre (w ++ between t j j) b ≡ x
+restart t w i j a b x e1 e2 =
+    ap (λ l. pre (w ++ l) b) (between_empty t j) ∙ ap (pre (w ++ [])) (sym e2)
+      ∙ ap (λ l. pre (w ++ l) a) (sym (between_empty t i)) ∙ e1
+
+move : (t w : List ℕ) (start i j : ℕ) (y : List ℕ) (a b x : List ℕ × List ℕ) → pre (w ++ between t start i) a ≡ x
+    → a ≡ pre y b → pre (((w ++ between t start i) ++ y) ++ between t j j) b ≡ x
+move t w start i j y a b x e1 e2 = sym (jump t w start i j y a b e2) ∙ e1
+
+move0 : (t w : List ℕ) (i j : ℕ) (y : List ℕ) (a b x : List ℕ × List ℕ) → pre (w ++ between t i i) a ≡ x
+    → a ≡ pre y b → pre ((w ++ y) ++ between t j j) b ≡ x
+move0 t w i j y a b x e1 e2 =
+    subst (λ l. pre ((l ++ y) ++ between t j j) b ≡ x) (ap (λ l. w ++ l) (between_empty t i) ∙ append-nil w)
+      (move t w i i j y a b x e1 e2)
+
+-- ---- The state at the start, and at the two ends
+
+pub na_init : (s t w0 : List ℕ) (from : ℕ) → s ≡ t → is_utf8 t ≡ true → from ≤ length t → IsBoundary t from
+    → NameAt s t w0 from w0 from from 0 0 0
+na_init s t w0 from st u le b =
+    (st, u, omega, omega, le, b, omega, inl refl, λ e. absurd omega, rw (between_empty t from, append-nil) refl)
+
+pub na_end : (s t w0 : List ℕ) (from : ℕ) (w : List ℕ) (i start kind k v : ℕ)
+    → NameAt s t w0 from w i start kind k v → length t ≤ i
+    → ((w ++ between t start i) ++ pending (esc_of kind k v) ≡ w0 ++ (name plain (drop from t)).0)
+      × (drop i t ≡ (name plain (drop from t)).1)
+na_end s t w0 from w i start kind k v n le =
+    let e : pre (w ++ between t start i) (pending (esc_of kind k v), []) ≡ pre w0 (name plain (drop from t)) =
+        ap (pre (w ++ between t start i)) (sym (name_end (esc_of kind k v) t i le)) ∙ n.9 in
+    (ap (λ p. p.0) e, drop_end t i le ∙ ap (λ p. p.1) e)
+
+pub na_stop : (s t w0 : List ℕ) (from : ℕ) (w : List ℕ) (i start kind k v c : ℕ)
+    → NameAt s t w0 from w i start kind k v → i < length t → kind ≡ 0 → get_or t i 256 ≡ c
+    → (c ≡ 0 → ⊥) → is_name c ≡ false → valid_escape c (get_or t (suc i) 256) ≡ false
+    → (w ++ between t start i ≡ w0 ++ (name plain (drop from t)).0) × (drop i t ≡ (name plain (drop from t)).1)
+na_stop s t w0 from w i start kind k v c n lt kz hc nz nm ve =
+    let e9 : pre (w ++ between t start i) (name plain (drop i t)) ≡ pre w0 (name plain (drop from t)) =
+        subst (λ x. pre (w ++ between t start i) (name (esc_of x k v) (drop i t)) ≡ pre w0 (name plain (drop from t)))
+          kz n.9 in
+    let z : eqb (get_or t i 256) 0 ≡ false = rw hc (grind (nz)) in
+    let nm' : is_name (get_or t i 256) ≡ false = subst (λ x. is_name x ≡ false) (sym hc) nm in
+    let ve' : valid_escape (get_or t i 256) (get_or t (suc i) 256) ≡ false =
+        subst (λ x. valid_escape x (get_or t (suc i) 256) ≡ false) (sym hc) ve in
+    let stop = name_stop t i lt z nm' ve' in
+    let e : pre (w ++ between t start i) ([], drop i t) ≡ pre w0 (name plain (drop from t)) =
+        ap (pre (w ++ between t start i)) (sym stop) ∙ e9 in
+    (sym (append-nil (w ++ between t start i)) ∙ ap (λ p. p.0) e, ap (λ p. p.1) e)
+
+-- What a flush needs before a byte that starts a character
+pub na_flush : (s t w0 : List ℕ) (from : ℕ) (w : List ℕ) (i start kind k v c : ℕ)
+    → NameAt s t w0 from w i start kind k v → i < length t → get_or t i 256 ≡ c → (c / 64 ≡ 2 → ⊥)
+    → (start ≤ i) × (i ≤ length t) × IsBoundary t start × IsBoundary t i
+na_flush s t w0 from w i start kind k v c n lt hc notc =
+    (n.3, n.4, n.5, boundary_at t i n.4 (λ _ two. notc (subst (λ x. x / 64 ≡ 2) hc two)))
+
+-- ---- In an escape: a hex digit, or its end
+
+hexing_no : (k v c : ℕ) → ((k < 6) × (is_hex c ≡ false)) ⊎ (6 ≤ k) → hexing (hex k v) c ≡ false
+hexing_no k v c h =
+    elim h [
+      inl a ↦ rw a.1 refl
+    | inr b ↦ let l : ltb k 6 ≡ false = grind (b) in rw l (and_false (is_hex c))
+    ]
+
+pub in_escape : (s t w0 : List ℕ) (from : ℕ) (w : List ℕ) (i start kind k v : ℕ) → NameAt s t w0 from w i start kind k v
+    → (kind ≡ 0 → ⊥) → start ≡ i
+in_escape s t w0 from w i start kind k v n nz = elim n.7 [ inl z ↦ absurd (nz z) | inr e ↦ e ]
+
+pub na_hex : (s t w0 : List ℕ) (from : ℕ) (w : List ℕ) (i start kind k v c h i2 k2 v2 : ℕ)
+    → NameAt s t w0 from w i start kind k v → i < length t → kind ≡ 1 → k < 6 → get_or t i 256 ≡ c
+    → is_hex c ≡ true → h ≡ hex_value c → v2 ≡ v * 16 + h → k2 ≡ k + 1 → i2 ≡ i + 1
+    → NameAt s t w0 from w i2 i2 kind k2 v2
+na_hex s t w0 from w i start kind k v c h i2 k2 v2 n lt k1 k6 hc hx eh ev ek ei =
+    let es : start ≡ i = in_escape s t w0 from w i start kind k v n (λ z. absurd (omega (z, k1))) in
+    let n1 = na_tr s t w0 from w w i i start i kind 1 k k v v refl refl es k1 refl refl n in
+    let hx' : is_hex (get_or t i 256) ≡ true = rw hc hx in
+    let go : hexing (hex k v) (get_or t i 256) ≡ true = rw hx' (grind (k6)) in
+    let done : NameAt s t w0 from w (suc i) (suc i) 1 (suc k) (v * 16 + hex_value (get_or t i 256)) =
+        (n1.0, n1.1, omega (n1.2, n1.3), omega, omega lt,
+         boundary_after t i n1.1 lt (hex_ascii (get_or t i 256) hx'), omega, inr refl,
+         λ _. (omega ((n1.8 refl).0, k6), rw (pow-suc 16 k) (omega ((n1.8 refl).1, hex_small (get_or t i 256) hx'))),
+         restart t w i (suc i) (name (hex k v) (drop i t))
+           (name (hex (suc k) (v * 16 + hex_value (get_or t i 256))) (drop (suc i) t))
+           (pre w0 (name plain (drop from t))) n1.9 (name_more (hex k v) t i lt go)) in
+    na_tr s t w0 from w w (suc i) i2 (suc i) i2 1 kind (suc k) k2 (v * 16 + hex_value (get_or t i 256)) v2
+      refl (omega (ei)) (omega (ei)) (sym k1) (omega (ek))
+      (ap (λ x. v * 16 + hex_value x) hc ∙ ap (λ x. v * 16 + x) (sym eh) ∙ sym ev) done
+
+-- The escape ends at a byte that isn't one more hex digit. `w2` is the output with the escape's code point.
+pub na_cr : (s t w0 : List ℕ) (from : ℕ) (w w2 : List ℕ) (i start kind k v c i2 : ℕ)
+    → NameAt s t w0 from w i start kind k v → i < length t → kind ≡ 1 → get_or t i 256 ≡ c
+    → ((k < 6) × (is_hex c ≡ false)) ⊎ (6 ≤ k) → w2 ≡ w ++ escape_value v → c ≡ 13 → i2 ≡ i + 1
+    → NameAt s t w0 from w2 i2 i2 2 0 0
+na_cr s t w0 from w w2 i start kind k v c i2 n lt k1 hc hf ew c13 ei =
+    let es : start ≡ i = in_escape s t w0 from w i start kind k v n (λ z. absurd (omega (z, k1))) in
+    let n1 = na_tr s t w0 from w w i i start i kind 1 k k v v refl refl es k1 refl refl n in
+    let t13 : get_or t i 256 ≡ 13 = hc ∙ c13 in
+    let hf' : ((k < 6) × (is_hex (get_or t i 256) ≡ false)) ⊎ (6 ≤ k) =
+        subst (λ x. ((k < 6) × (is_hex x ≡ false)) ⊎ (6 ≤ k)) (sym hc) hf in
+    let go : hexing (hex k v) (get_or t i 256) ≡ false = hexing_no k v (get_or t i 256) hf' in
+    let sk : skips (hex k v) (get_or t i 256) ≡ true = rw t13 ws13 in
+    let step : name (hex k v) (drop i t) ≡ pre (escape_value v) (name cr (drop (suc i) t)) =
+        name_skip (hex k v) t i lt go sk
+          ∙ ap (λ x. pre (escape_value v) (name (after_skip (hex k v) x) (drop (suc i) t))) t13 in
+    let done : NameAt s t w0 from (w ++ escape_value v) (suc i) (suc i) 2 0 0 =
+        (n1.0, n1.1, omega (n1.2, n1.3), omega, omega lt, boundary_after t i n1.1 lt (rw t13 omega), omega, inr refl,
+         λ e. absurd omega,
+         move0 t w i (suc i) (escape_value v) (name (hex k v) (drop i t)) (name cr (drop (suc i) t))
+           (pre w0 (name plain (drop from t))) n1.9 step) in
+    na_tr s t w0 from (w ++ escape_value v) w2 (suc i) i2 (suc i) i2 2 2 0 0 0 0
+      (sym ew) (omega (ei)) (omega (ei)) refl refl refl done
+
+pub na_ws : (s t w0 : List ℕ) (from : ℕ) (w w2 : List ℕ) (i start kind k v c i2 : ℕ)
+    → NameAt s t w0 from w i start kind k v → i < length t → kind ≡ 1 → get_or t i 256 ≡ c
+    → ((k < 6) × (is_hex c ≡ false)) ⊎ (6 ≤ k) → w2 ≡ w ++ escape_value v → (c ≡ 13 → ⊥) → is_ws c ≡ true
+    → i2 ≡ i + 1 → NameAt s t w0 from w2 i2 i2 0 0 0
+na_ws s t w0 from w w2 i start kind k v c i2 n lt k1 hc hf ew c13 ws ei =
+    let es : start ≡ i = in_escape s t w0 from w i start kind k v n (λ z. absurd (omega (z, k1))) in
+    let n1 = na_tr s t w0 from w w i i start i kind 1 k k v v refl refl es k1 refl refl n in
+    let hf' : ((k < 6) × (is_hex (get_or t i 256) ≡ false)) ⊎ (6 ≤ k) =
+        subst (λ x. ((k < 6) × (is_hex x ≡ false)) ⊎ (6 ≤ k)) (sym hc) hf in
+    let go : hexing (hex k v) (get_or t i 256) ≡ false = hexing_no k v (get_or t i 256) hf' in
+    let sk : skips (hex k v) (get_or t i 256) ≡ true = rw hc ws in
+    let not13 : eqb (get_or t i 256) 13 ≡ false = rw hc (grind (c13)) in
+    let step : name (hex k v) (drop i t) ≡ pre (escape_value v) (name plain (drop (suc i) t)) =
+        name_skip (hex k v) t i lt go sk ∙ rw not13 refl in
+    let done : NameAt s t w0 from (w ++ escape_value v) (suc i) (suc i) 0 0 0 =
+        (n1.0, n1.1, omega (n1.2, n1.3), omega, omega lt,
+         boundary_after t i n1.1 lt (ws_ascii (get_or t i 256) (subst (λ x. is_ws x ≡ true) (sym hc) ws)), omega, inr refl, λ e. absurd omega,
+         move0 t w i (suc i) (escape_value v) (name (hex k v) (drop i t)) (name plain (drop (suc i) t))
+           (pre w0 (name plain (drop from t))) n1.9 step) in
+    na_tr s t w0 from (w ++ escape_value v) w2 (suc i) i2 (suc i) i2 0 0 0 0 0 0
+      (sym ew) (omega (ei)) (omega (ei)) refl refl refl done
+
+pub na_other : (s t w0 : List ℕ) (from : ℕ) (w w2 : List ℕ) (i start kind k v c : ℕ)
+    → NameAt s t w0 from w i start kind k v → i < length t → kind ≡ 1 → get_or t i 256 ≡ c
+    → ((k < 6) × (is_hex c ≡ false)) ⊎ (6 ≤ k) → w2 ≡ w ++ escape_value v → is_ws c ≡ false
+    → NameAt s t w0 from w2 i i 0 0 0
+na_other s t w0 from w w2 i start kind k v c n lt k1 hc hf ew ws =
+    let es : start ≡ i = in_escape s t w0 from w i start kind k v n (λ z. absurd (omega (z, k1))) in
+    let n1 = na_tr s t w0 from w w i i start i kind 1 k k v v refl refl es k1 refl refl n in
+    let hf' : ((k < 6) × (is_hex (get_or t i 256) ≡ false)) ⊎ (6 ≤ k) =
+        subst (λ x. ((k < 6) × (is_hex x ≡ false)) ⊎ (6 ≤ k)) (sym hc) hf in
+    let go : hexing (hex k v) (get_or t i 256) ≡ false = hexing_no k v (get_or t i 256) hf' in
+    let sk : skips (hex k v) (get_or t i 256) ≡ false = rw hc ws in
+    let done : NameAt s t w0 from (w ++ escape_value v) i i 0 0 0 =
+        (n1.0, n1.1, n1.2, n1.3, n1.4, n1.5, omega, inl refl, λ e. absurd omega,
+         move0 t w i i (escape_value v) (name (hex k v) (drop i t)) (name plain (drop i t))
+           (pre w0 (name plain (drop from t))) n1.9 (name_flush (hex k v) t i lt go sk)) in
+    na_tr s t w0 from (w ++ escape_value v) w2 i i i i 0 0 0 0 0 0 (sym ew) refl refl refl refl refl done
+
+pub na_lf : (s t w0 : List ℕ) (from : ℕ) (w : List ℕ) (i start kind k v c i2 : ℕ)
+    → NameAt s t w0 from w i start kind k v → i < length t → kind ≡ 2 → get_or t i 256 ≡ c → c ≡ 10
+    → i2 ≡ i + 1 → NameAt s t w0 from w i2 i2 0 k v
+na_lf s t w0 from w i start kind k v c i2 n lt k2 hc c10 ei =
+    let es : start ≡ i = in_escape s t w0 from w i start kind k v n (λ z. absurd (omega (z, k2))) in
+    let n1 = na_tr s t w0 from w w i i start i kind 2 k k v v refl refl es k2 refl refl n in
+    let t10 : get_or t i 256 ≡ 10 = hc ∙ c10 in
+    let done : NameAt s t w0 from w (suc i) (suc i) 0 k v =
+        (n1.0, n1.1, omega (n1.2, n1.3), omega, omega lt, boundary_after t i n1.1 lt (rw t10 omega), omega, inr refl,
+         λ e. absurd omega,
+         restart t w i (suc i) (name cr (drop i t)) (name plain (drop (suc i) t)) (pre w0 (name plain (drop from t)))
+           n1.9 (name_skip cr t i lt refl (rw t10 refl))) in
+    na_tr s t w0 from w w (suc i) i2 (suc i) i2 0 0 k k v v refl (omega (ei)) (omega (ei)) refl refl refl done
+
+pub na_not_lf : (s t w0 : List ℕ) (from : ℕ) (w : List ℕ) (i start kind k v c : ℕ)
+    → NameAt s t w0 from w i start kind k v → i < length t → kind ≡ 2 → get_or t i 256 ≡ c → (c ≡ 10 → ⊥)
+    → NameAt s t w0 from w i i 0 k v
+na_not_lf s t w0 from w i start kind k v c n lt k2 hc c10 =
+    let es : start ≡ i = in_escape s t w0 from w i start kind k v n (λ z. absurd (omega (z, k2))) in
+    let n1 = na_tr s t w0 from w w i i start i kind 2 k k v v refl refl es k2 refl refl n in
+    let notlf : eqb (get_or t i 256) 10 ≡ false = rw hc (grind (c10)) in
+    (n1.0, n1.1, n1.2, n1.3, n1.4, n1.5, omega, inl refl, λ e. absurd omega,
+     restart t w i i (name cr (drop i t)) (name plain (drop i t)) (pre w0 (name plain (drop from t)))
+       n1.9 (name_flush cr t i lt refl notlf))
+
+-- ---- Outside an escape
+
+plain_of : (s t w0 : List ℕ) (from : ℕ) (w : List ℕ) (i start kind k v : ℕ) → NameAt s t w0 from w i start kind k v
+    → kind ≡ 0 → NameAt s t w0 from w i start 0 k v
+plain_of s t w0 from w i start kind k v n kz = na_tr s t w0 from w w i i start start kind 0 k k v v refl refl refl kz refl refl n
+
+pub na_nul : (s t w0 : List ℕ) (from : ℕ) (w w1 w2 : List ℕ) (i start kind k v c i2 : ℕ)
+    → NameAt s t w0 from w i start kind k v → i < length t → kind ≡ 0 → get_or t i 256 ≡ c → c ≡ 0
+    → w1 ≡ w ++ between t start i → w2 ≡ w1 ++ fffd → i2 ≡ i + 1 → NameAt s t w0 from w2 i2 i2 kind k v
+na_nul s t w0 from w w1 w2 i start kind k v c i2 n lt kz hc c0 e1 e2 ei =
+    let n0 = plain_of s t w0 from w i start kind k v n kz in
+    let t0 : get_or t i 256 ≡ 0 = hc ∙ c0 in
+    let done : NameAt s t w0 from ((w ++ between t start i) ++ fffd) (suc i) (suc i) 0 k v =
+        (n0.0, n0.1, omega (n0.2, n0.3), omega, omega lt, boundary_after t i n0.1 lt (rw t0 omega), omega, inl refl,
+         λ e. absurd omega,
+         move t w start i (suc i) fffd (name plain (drop i t)) (name plain (drop (suc i) t))
+           (pre w0 (name plain (drop from t))) n0.9 (name_nul t i lt t0)) in
+    na_tr s t w0 from ((w ++ between t start i) ++ fffd) w2 (suc i) i2 (suc i) i2 0 kind k k v v
+      (sym (e2 ∙ ap (λ l. l ++ fffd) e1)) (omega (ei)) (omega (ei)) (sym kz) refl refl
+      done
+
+pub na_char : (s t w0 : List ℕ) (from : ℕ) (w : List ℕ) (i start kind k v c i2 : ℕ)
+    → NameAt s t w0 from w i start kind k v → i < length t → kind ≡ 0 → get_or t i 256 ≡ c → (c ≡ 0 → ⊥)
+    → is_name c ≡ true → i2 ≡ i + 1 → NameAt s t w0 from w i2 start kind k v
+na_char s t w0 from w i start kind k v c i2 n lt kz hc nz nm ei =
+    let n0 = plain_of s t w0 from w i start kind k v n kz in
+    let z : eqb (get_or t i 256) 0 ≡ false = rw hc (grind (nz)) in
+    let done : NameAt s t w0 from w (suc i) start 0 k v =
+        (n0.0, n0.1, n0.2, omega (n0.3), omega lt, n0.5, omega, inl refl, λ e. absurd omega,
+         sym (run t w start i (name plain (drop i t)) (name plain (drop (suc i) t)) n0.3 lt
+                (name_char t i lt (subst (λ x. is_name x ≡ true) (sym hc) nm) z)) ∙ n0.9) in
+    na_tr s t w0 from w w (suc i) i2 start start 0 kind k k v v refl (omega (ei)) refl (sym kz) refl refl done
+
+pub na_bs_end : (s t w0 : List ℕ) (from : ℕ) (w w1 w2 : List ℕ) (i start kind k v c i2 : ℕ)
+    → NameAt s t w0 from w i start kind k v → i < length t → kind ≡ 0 → get_or t i 256 ≡ c → c ≡ 92
+    → i + 1 ≡ length t → w1 ≡ w ++ between t start i → w2 ≡ w1 ++ fffd → i2 ≡ i + 1
+    → NameAt s t w0 from w2 i2 i2 kind k v
+na_bs_end s t w0 from w w1 w2 i start kind k v c i2 n lt kz hc c92 el e1 e2 ei =
+    let n0 = plain_of s t w0 from w i start kind k v n kz in
+    let t92 : get_or t i 256 ≡ 92 = hc ∙ c92 in
+    let done : NameAt s t w0 from ((w ++ between t start i) ++ fffd) (suc i) (suc i) 0 k v =
+        (n0.0, n0.1, omega (n0.2, n0.3), omega, omega lt, boundary_after t i n0.1 lt (rw t92 omega), omega, inl refl,
+         λ e. absurd omega,
+         move t w start i (suc i) fffd (name plain (drop i t)) (name plain (drop (suc i) t))
+           (pre w0 (name plain (drop from t))) n0.9 (name_bs_end t i lt (omega (el)) t92)) in
+    na_tr s t w0 from ((w ++ between t start i) ++ fffd) w2 (suc i) i2 (suc i) i2 0 kind k k v v
+      (sym (e2 ∙ ap (λ l. l ++ fffd) e1)) (omega (ei)) (omega (ei)) (sym kz) refl refl done
+
+pub na_bs_hex : (s t w0 : List ℕ) (from : ℕ) (w w1 : List ℕ) (i start kind k v c b h i2 : ℕ)
+    → NameAt s t w0 from w i start kind k v → i < length t → kind ≡ 0 → get_or t i 256 ≡ c → c ≡ 92
+    → (i + 1 ≡ length t → ⊥) → get_or t (suc i) 256 ≡ b → is_newline b ≡ false → is_hex b ≡ true → h ≡ hex_value b
+    → w1 ≡ w ++ between t start i → i2 ≡ i + 2 → NameAt s t w0 from w1 i2 i2 1 1 h
+na_bs_hex s t w0 from w w1 i start kind k v c b h i2 n lt kz hc c92 el hb nl hx eh e1 ei =
+    let n0 = plain_of s t w0 from w i start kind k v n kz in
+    let t92 : get_or t i 256 ≡ 92 = hc ∙ c92 in
+    let lt2 : suc i < length t = omega (lt, el) in
+    let hx' : is_hex (get_or t (suc i) 256) ≡ true = rw hb hx in
+    let done : NameAt s t w0 from ((w ++ between t start i) ++ []) (suc (suc i)) (suc (suc i)) 1 1
+                 (hex_value (get_or t (suc i) 256)) =
+        (n0.0, n0.1, omega (n0.2, n0.3), omega, omega lt2,
+         boundary_after t (suc i) n0.1 lt2 (hex_ascii (get_or t (suc i) 256) hx'), omega, inr refl,
+         λ _. (omega, hex_small (get_or t (suc i) 256) hx'),
+         move t w start i (suc (suc i)) [] (name plain (drop i t))
+           (name (hex 1 (hex_value (get_or t (suc i) 256))) (drop (suc (suc i)) t))
+           (pre w0 (name plain (drop from t))) n0.9 (name_bs_hex t i lt2 t92 (subst (λ x. is_newline x ≡ false) (sym hb) nl) hx')) in
+    na_tr s t w0 from ((w ++ between t start i) ++ []) w1 (suc (suc i)) i2 (suc (suc i)) i2 1 1 1 1
+      (hex_value (get_or t (suc i) 256)) h
+      (append-nil (w ++ between t start i) ∙ sym e1) (omega (ei)) (omega (ei)) refl refl
+      (ap hex_value hb ∙ sym eh) done
+
+pub na_bs_nul : (s t w0 : List ℕ) (from : ℕ) (w w1 w2 : List ℕ) (i start kind k v c b i2 : ℕ)
+    → NameAt s t w0 from w i start kind k v → i < length t → kind ≡ 0 → get_or t i 256 ≡ c → c ≡ 92
+    → (i + 1 ≡ length t → ⊥) → get_or t (suc i) 256 ≡ b → is_newline b ≡ false → is_hex b ≡ false → b ≡ 0
+    → w1 ≡ w ++ between t start i → w2 ≡ w1 ++ fffd → i2 ≡ i + 2 → NameAt s t w0 from w2 i2 i2 kind k v
+na_bs_nul s t w0 from w w1 w2 i start kind k v c b i2 n lt kz hc c92 el hb nl hx b0 e1 e2 ei =
+    let n0 = plain_of s t w0 from w i start kind k v n kz in
+    let t92 : get_or t i 256 ≡ 92 = hc ∙ c92 in
+    let lt2 : suc i < length t = omega (lt, el) in
+    let t0 : get_or t (suc i) 256 ≡ 0 = hb ∙ b0 in
+    let step : name plain (drop i t) ≡ pre fffd (name plain (drop (suc (suc i)) t)) =
+        name_bs_esc t i lt2 t92 (subst (λ x. is_newline x ≡ false) (sym hb) nl) (subst (λ x. is_hex x ≡ false) (sym hb) hx)
+          ∙ ap (λ x. pre (escaped x) (name plain (drop (suc (suc i)) t))) t0 in
+    let done : NameAt s t w0 from ((w ++ between t start i) ++ fffd) (suc (suc i)) (suc (suc i)) 0 k v =
+        (n0.0, n0.1, omega (n0.2, n0.3), omega, omega lt2, boundary_after t (suc i) n0.1 lt2 (rw t0 omega), omega,
+         inl refl, λ e. absurd omega,
+         move t w start i (suc (suc i)) fffd (name plain (drop i t)) (name plain (drop (suc (suc i)) t))
+           (pre w0 (name plain (drop from t))) n0.9 step) in
+    na_tr s t w0 from ((w ++ between t start i) ++ fffd) w2 (suc (suc i)) i2 (suc (suc i)) i2 0 kind k k v v
+      (sym (e2 ∙ ap (λ l. l ++ fffd) e1)) (omega (ei)) (omega (ei)) (sym kz) refl refl done
+
+pub na_bs_other : (s t w0 : List ℕ) (from : ℕ) (w w1 : List ℕ) (i start kind k v c b i2 start2 : ℕ)
+    → NameAt s t w0 from w i start kind k v → i < length t → kind ≡ 0 → get_or t i 256 ≡ c → c ≡ 92
+    → (i + 1 ≡ length t → ⊥) → get_or t (suc i) 256 ≡ b → is_newline b ≡ false → is_hex b ≡ false
+    → (b ≡ 0 → ⊥) → w1 ≡ w ++ between t start i → start2 ≡ i + 1 → i2 ≡ i + 2
+    → NameAt s t w0 from w1 i2 start2 kind k v
+na_bs_other s t w0 from w w1 i start kind k v c b i2 start2 n lt kz hc c92 el hb nl hx b0 e1 es ei =
+    let n0 = plain_of s t w0 from w i start kind k v n kz in
+    let t92 : get_or t i 256 ≡ 92 = hc ∙ c92 in
+    let lt2 : suc i < length t = omega (lt, el) in
+    let nz : eqb (get_or t (suc i) 256) 0 ≡ false = rw hb (grind (b0)) in
+    let step : name plain (drop i t) ≡ pre [ get_or t (suc i) 256 ] (name plain (drop (suc (suc i)) t)) =
+        name_bs_esc t i lt2 t92 (subst (λ x. is_newline x ≡ false) (sym hb) nl) (subst (λ x. is_hex x ≡ false) (sym hb) hx) ∙ rw nz refl in
+    let done : NameAt s t w0 from (w ++ between t start i) (suc (suc i)) (suc i) 0 k v =
+        (n0.0, n0.1, omega (n0.2, n0.3), omega, omega lt2, boundary_after t i n0.1 lt (rw t92 omega), omega, inl refl,
+         λ e. absurd omega,
+         sym (resume t w start i (name plain (drop i t)) (name plain (drop (suc (suc i)) t)) lt2 step) ∙ n0.9) in
+    na_tr s t w0 from (w ++ between t start i) w1 (suc (suc i)) i2 (suc i) start2 0 kind k k v v
+      (sym e1) (omega (ei)) (omega (es)) (sym kz) refl refl done

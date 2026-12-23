@@ -1,0 +1,87 @@
+-- Copyright 2026 The cssparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- All the tokens of a text, and where each one is.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Text.Str use IsBoundary
+from Rattle.cssparser.specs.Shrink use token_le
+from Rattle.cssparser.specs.Text use drop_end, drop_step
+from Rattle.cssparser.specs.Tokens use Tok, shape, token, token_at
+from Rattle.cssparser.types use Token
+from RattleGenerated.Prelude use
+    List, None, Option, Some, [], drop, length, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use get_or, length-drop, lengths
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- The tokens of a text, one after another; `fuel` bytes are enough.
+abbrev pub lex : ℕ → List ℕ → List Tok
+lex zero _ = []
+lex (suc f) [] = []
+lex (suc f) (c ∷ r) = (token_at c r).0 ∷ lex f (token_at c r).1
+
+-- The tokens of a text, by the definition
+abbrev pub tokens : List ℕ → List Tok
+tokens s = lex (length s) s
+
+-- Tokens of the code with where they start and end: their kinds, and their places
+abbrev pub kinds : List (Token × ℕ × ℕ) → List Tok
+kinds [] = []
+kinds (x ∷ r) = shape x.0 ∷ kinds r
+
+abbrev pub spans : List (Token × ℕ × ℕ) → List (ℕ × ℕ)
+spans [] = []
+spans (x ∷ r) = (x.1, x.2) ∷ spans r
+
+-- Places that follow one another from `a` to `b` without a gap, each one ending at a character boundary
+abbrev pub Chain : List ℕ → ℕ → List (ℕ × ℕ) → ℕ → Type 0
+Chain t a [] b = a ≡ b
+Chain t a (x ∷ r) b = (x.0 ≡ a) × (x.0 < x.1) × IsBoundary t x.1 × Chain t x.1 r b
+
+pub lex_fuel : (f g : ℕ) (s : List ℕ) → length s ≤ f → length s ≤ g → lex f s ≡ lex g s
+lex_fuel zero zero s hf hg = refl
+lex_fuel zero (suc g) [] hf hg = refl
+lex_fuel zero (suc g) (c ∷ r) hf hg = absurd (grind (lengths, hf))
+lex_fuel (suc f) zero [] hf hg = refl
+lex_fuel (suc f) zero (c ∷ r) hf hg = absurd (grind (lengths, hg))
+lex_fuel (suc f) (suc g) [] hf hg = refl
+lex_fuel (suc f) (suc g) (c ∷ r) hf hg =
+    let le = token_le c r in
+    ap (λ l. (token_at c r).0 ∷ l)
+      (lex_fuel f g (token_at c r).1 (grind (lengths, hf, le)) (grind (lengths, hg, le)))
+
+-- A token takes a step forward.
+pub progress : (t : List ℕ) (from j : ℕ) (k : Tok) → from < length t → token (drop from t) ≡ Some (k, drop j t)
+    → j ≤ length t → from < j
+progress t from j k lt e le =
+    let ds = drop_step t from lt in
+    let e2 : token_at (get_or t from 256) (drop (suc from) t) ≡ (k, drop j t) =
+        ap (λ o. elim o [ None ↦ (k, drop j t) | Some p ↦ p ]) (ap token (sym ds) ∙ e) in
+    let sh = token_le (get_or t from 256) (drop (suc from) t) in
+    let l2 : length (drop j t) ≤ length (drop (suc from) t) = subst (λ p. length p.1 ≤ length (drop (suc from) t)) e2 sh in
+    grind (l2, length-drop)
+
+pub lex_step : (t : List ℕ) (from j : ℕ) (k : Tok) → from < length t → token (drop from t) ≡ Some (k, drop j t)
+    → j ≤ length t → lex (length t - from) (drop from t) ≡ k ∷ lex (length t - j) (drop j t)
+lex_step t from j k lt e le =
+    let ds = drop_step t from lt in
+    let e2 : token_at (get_or t from 256) (drop (suc from) t) ≡ (k, drop j t) =
+        ap (λ o. elim o [ None ↦ (k, drop j t) | Some p ↦ p ]) (ap token (sym ds) ∙ e) in
+    let fw = progress t from j k lt e le in
+    let fe : length t - from ≡ suc (length t - from - 1) = omega in
+    let a : length (drop j t) ≤ length t - from - 1 = grind (fw, length-drop) in
+    let b : length (drop j t) ≤ length t - j = grind (length-drop) in
+    rw (fe, ds, e2) (ap (λ l. k ∷ l) (lex_fuel (length t - from - 1) (length t - j) (drop j t) a b))
+
+pub kinds_snoc : (xs : List (Token × ℕ × ℕ)) (x : Token × ℕ × ℕ) → kinds (xs ++ [ x ]) ≡ kinds xs ++ [ shape x.0 ]
+kinds_snoc [] x = refl
+kinds_snoc (y ∷ ys) x = ap (λ l. shape y.0 ∷ l) (kinds_snoc ys x)
+
+pub spans_snoc : (xs : List (Token × ℕ × ℕ)) (x : Token × ℕ × ℕ) → spans (xs ++ [ x ]) ≡ spans xs ++ [ (x.1, x.2) ]
+spans_snoc [] x = refl
+spans_snoc (y ∷ ys) x = ap (λ l. (y.1, y.2) ∷ l) (spans_snoc ys x)
+
+pub chain_snoc : (t : List ℕ) (a : ℕ) (xs : List (ℕ × ℕ)) (b c : ℕ) → Chain t a xs b → b < c → IsBoundary t c
+    → Chain t a (xs ++ [ (b, c) ]) c
+chain_snoc t a [] b c h lt bc = (sym h, lt, bc, refl)
+chain_snoc t a (x ∷ r) b c h lt bc = (h.0, h.1, h.2, chain_snoc t x.1 r b c h.3 lt bc)

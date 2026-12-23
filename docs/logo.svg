@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="cssparser-rattle: a pair of curly braces and a check mark, between brackets">
+  <rect width="128" height="128" rx="28" fill="#16213a"/>
+  <g fill="none" stroke="#4f6fa8" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M26 34 H16 V94 H26"/>
+    <path d="M102 34 H112 V94 H102"/>
+  </g>
+  <g fill="none" stroke="#7fa7ff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M46 42 C38 42 40 52 40 58 C40 62 36 64 32 64 C36 64 40 66 40 70 C40 76 38 86 46 86"/>
+    <path d="M62 42 C70 42 68 52 68 58 C68 62 72 64 76 64 C72 64 68 66 68 70 C68 76 70 86 62 86"/>
+  </g>
+  <path d="M78 66 L86 74 L98 56" fill="none" stroke="#69db7c" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

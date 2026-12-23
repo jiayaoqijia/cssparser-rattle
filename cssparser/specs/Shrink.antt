@@ -1,0 +1,173 @@
+-- Copyright 2026 The cssparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What each reader leaves is no longer than what it read, and a token leaves less than its text: so reading tokens
+-- one after another ends.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.cssparser.specs.Tokens use
+    Esc, after_exponent, after_fraction, after_skip, comment_body, cr, digits_from, escaped, fffd, hex, hex_value,
+    hexing, ident_like, is_digit, is_hex, is_newline, is_name, is_name_start, is_letter, more, name, number_end, numeric, pending,
+    plain, pre, remnants, skip_ws, skips, starts_number, string_body, token_at, unsigned, url_body, url_end,
+    url_token, valid_escape, ws_run, Tok, at, dash_match, hash_token, include_match, match_or, prefix_match,
+    starts_ident, substring_match, suffix_match, is_ws
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, drop, eqb, false, length, true, ℕ, ◌&&◌, ◌++◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌||◌, ◌-◌, ◌*◌
+from native.List use get_or, length-drop, lengths
+from std.Path use refl
+
+pub name_le : (m : Esc) (s : List ℕ) → length (name m s).1 ≤ length s
+name_le m [] = omega
+name_le m (c ∷ []) = grind (lengths)
+name_le m (c ∷ (b ∷ r)) =
+    grind (lengths, name_le (more m c) (b ∷ r), name_le (after_skip m c) (b ∷ r), name_le plain (b ∷ r),
+           name_le (hex 1 (hex_value b)) r, name_le plain r)
+
+pub string_le : (q : ℕ) (m : Esc) (s : List ℕ) → length (string_body q m s).1.0 ≤ length s
+string_le q m [] = omega
+string_le q m (c ∷ []) = grind (lengths)
+string_le q m (c ∷ (b ∷ r)) =
+    grind (lengths, string_le q (more m c) (b ∷ r), string_le q (after_skip m c) (b ∷ r), string_le q plain (b ∷ r),
+           string_le q (cond (eqb b 13) cr plain) r, string_le q (hex 1 (hex_value b)) r, string_le q plain r)
+
+pub skip_le : (s : List ℕ) → length (skip_ws s) ≤ length s
+skip_le [] = omega
+skip_le (c ∷ r) = grind (lengths, skip_le r)
+
+pub url_end_le : (s : List ℕ) → length (url_end s).1.0 ≤ length s
+url_end_le s = grind (lengths, length-drop, skip_le s)
+
+pub url_le : (m : Esc) (s : List ℕ) → length (url_body m s).1.0 ≤ length s
+url_le m [] = omega
+url_le m (c ∷ []) = grind (lengths)
+url_le m (c ∷ (b ∷ r)) =
+    grind (lengths, url_le (more m c) (b ∷ r), url_le (after_skip m c) (b ∷ r), url_le plain (b ∷ r),
+           url_end_le (b ∷ r), url_le (hex 1 (hex_value b)) r, url_le plain r)
+
+pub remnants_le : (s : List ℕ) → length (remnants s).1 ≤ length s
+remnants_le [] = omega
+remnants_le (c ∷ []) = grind (lengths)
+remnants_le (c ∷ (b ∷ r)) = grind (lengths, remnants_le r, remnants_le (b ∷ r))
+
+pub ws_le : (s : List ℕ) → length (ws_run s).1 ≤ length s
+ws_le [] = omega
+ws_le (c ∷ r) = grind (lengths, ws_le r)
+
+pub comment_le : (s : List ℕ) → length (comment_body s).1 ≤ length s
+comment_le [] = omega
+comment_le (c ∷ []) = grind (lengths)
+comment_le (c ∷ (b ∷ r)) = grind (lengths, comment_le (b ∷ r))
+
+pub digits_le : (v : ℕ) (s : List ℕ) → length (digits_from v s).1 ≤ length s
+digits_le v [] = omega
+digits_le v (c ∷ r) = grind (lengths, digits_le (v * 10 + (c - 48)) r)
+
+-- ---- Numbers
+
+pub fraction_le : (s : List ℕ) → length (after_fraction s) ≤ length s
+fraction_le s = grind (length-drop, digits_le 0 (drop 1 s))
+
+pub exponent_le : (s : List ℕ) → length (after_exponent s) ≤ length s
+exponent_le s = grind (length-drop, digits_le 0 (drop 1 s), digits_le 0 (drop 2 s))
+
+-- A number takes at least one byte.
+pub front_lt : (s : List ℕ) → starts_number s ≡ true
+    → length (after_fraction (digits_from 0 (unsigned s)).1) < length s
+unfolding is_digit
+front_lt [] h = absurd (grind (h))
+front_lt (a ∷ t) h =
+    grind (h, lengths, digits_le 0 t, digits_le (0 * 10 + (a - 48)) t, fraction_le (digits_from 0 t).1,
+           fraction_le (digits_from (0 * 10 + (a - 48)) t).1)
+
+pub number_lt : (s : List ℕ) → starts_number s ≡ true → length (number_end s) < length s
+number_lt s h = grind (front_lt s h, exponent_le (after_fraction (digits_from 0 (unsigned s)).1))
+
+pub numeric_lt : (s : List ℕ) → starts_number s ≡ true → length (numeric s).1 < length s
+numeric_lt s h = grind (number_lt s h, name_le plain (number_end s), length-drop)
+
+-- ---- Names, idents and URLs
+
+-- A name takes at least the byte it starts with, if that is a name byte, NUL, or the start of an escape.
+pub name_lt : (c : ℕ) (r : List ℕ) → (is_name c || eqb c 0 || valid_escape c (get_or r 0 256)) ≡ true
+    → length (name plain (c ∷ r)).1 < length (c ∷ r)
+unfolding is_name valid_escape is_newline
+name_lt c [] h = grind (h)
+name_lt c (b ∷ r) h = grind (h, lengths, name_le plain (b ∷ r), name_le (hex 1 (hex_value b)) r, name_le plain r)
+
+pub url_token_le : (s : List ℕ) → length (url_token s).1 ≤ length s
+url_token_le s = grind (remnants_le s, url_le plain s)
+
+pub ident_like_le : (s : List ℕ) → length (ident_like s).1 ≤ length (name plain s).1
+ident_like_le s =
+    grind (length-drop, skip_le (drop 1 (name plain s).1), url_token_le (skip_ws (drop 1 (name plain s).1)))
+
+pub ident_lt : (c : ℕ) (r : List ℕ) → (is_name c || eqb c 0 || valid_escape c (get_or r 0 256)) ≡ true
+    → length (ident_like (c ∷ r)).1 ≤ length r
+ident_lt c r h = grind (lengths, name_lt c r h, ident_like_le (c ∷ r))
+
+-- ---- One token
+
+pub digit_number : (c : ℕ) (r : List ℕ) → is_digit c ≡ true → starts_number (c ∷ r) ≡ true
+unfolding is_digit
+digit_number c r h = grind (h)
+
+pub start_name : (c : ℕ) → is_name_start c ≡ true → is_name c ≡ true
+unfolding is_name
+start_name c h = grind (h)
+
+pub dash_name : is_name 45 ≡ true
+unfolding is_name is_name_start is_letter is_digit
+dash_name = refl
+
+-- A branch of a definition, with what it tests
+pub cl : {R : Type 0} (b : Bool) (x y : R × List ℕ) (n : ℕ) → (b ≡ true → length x.1 ≤ n) → (b ≡ false → length y.1 ≤ n)
+    → length (cond b x y).1 ≤ n
+cl true x y n f g = f refl
+cl false x y n f g = g refl
+
+pub match_le : (c : ℕ) (t : Tok) (r : List ℕ) → length (match_or c t r).1 ≤ length r
+match_le c t r = grind (length-drop)
+
+pub hash_le : (r : List ℕ) → length (hash_token r).1 ≤ length r
+hash_le r = grind (name_le plain r)
+
+pub number_le : (c : ℕ) (r : List ℕ) → starts_number (c ∷ r) ≡ true → length (numeric (c ∷ r)).1 ≤ length r
+number_le c r h = grind (lengths, numeric_lt (c ∷ r) h)
+
+-- A token takes at least its first byte.
+pub token_le : (c : ℕ) (r : List ℕ) → length (token_at c r).1 ≤ length r
+token_le c r =
+  let n = length r in
+  let same : length r ≤ length r = omega in
+  cl (is_ws c) _ _ n (λ h. rw h (ws_le r)) (λ _.
+  cl (eqb c 34 || eqb c 39) _ _ n (λ _. grind (string_le c plain r)) (λ _.
+  cl (eqb c 35) _ _ n (λ _. hash_le r) (λ _.
+  cl (eqb c 36) _ _ n (λ _. match_le 36 suffix_match r) (λ _.
+  cl (eqb c 40) _ _ n (λ _. same) (λ _.
+  cl (eqb c 41) _ _ n (λ _. same) (λ _.
+  cl (eqb c 42) _ _ n (λ _. match_le 42 substring_match r) (λ _.
+  cl (eqb c 43) _ _ n (λ _. cl (starts_number (c ∷ r)) _ _ n (number_le c r) (λ _. same)) (λ _.
+  cl (eqb c 44) _ _ n (λ _. same) (λ _.
+  cl (eqb c 45) _ _ n (λ e45.
+      cl (starts_number (c ∷ r)) _ _ n (number_le c r) (λ _.
+      cl (eqb (at r 0) 45 && eqb (at r 1) 62) _ _ n (λ _. grind (length-drop)) (λ _.
+      cl (starts_ident (c ∷ r)) _ _ n (λ _. ident_lt c r (grind (e45, dash_name))) (λ _. same)))) (λ _.
+  cl (eqb c 46) _ _ n (λ _. cl (starts_number (c ∷ r)) _ _ n (number_le c r) (λ _. same)) (λ _.
+  cl (eqb c 47) _ _ n (λ _.
+      cl (eqb (at r 0) 42) _ _ n (λ _. grind (length-drop, comment_le (drop 1 r))) (λ _. same)) (λ _.
+  cl (eqb c 58) _ _ n (λ _. same) (λ _.
+  cl (eqb c 59) _ _ n (λ _. same) (λ _.
+  cl (eqb c 60) _ _ n (λ _.
+      cl (eqb (at r 0) 33 && eqb (at r 1) 45 && eqb (at r 2) 45) _ _ n (λ _. grind (length-drop)) (λ _. same)) (λ _.
+  cl (eqb c 64) _ _ n (λ _. cl (starts_ident r) _ _ n (λ _. name_le plain r) (λ _. same)) (λ _.
+  cl (eqb c 91) _ _ n (λ _. same) (λ _.
+  cl (eqb c 92) _ _ n (λ _.
+      cl (valid_escape c (at r 0)) _ _ n (λ h. ident_lt c r (grind (h))) (λ _. same)) (λ _.
+  cl (eqb c 93) _ _ n (λ _. same) (λ _.
+  cl (eqb c 94) _ _ n (λ _. match_le 94 prefix_match r) (λ _.
+  cl (eqb c 123) _ _ n (λ _. same) (λ _.
+  cl (eqb c 124) _ _ n (λ _. match_le 124 dash_match r) (λ _.
+  cl (eqb c 125) _ _ n (λ _. same) (λ _.
+  cl (eqb c 126) _ _ n (λ _. match_le 126 include_match r) (λ _.
+  cl (is_digit c) _ _ n (λ h. number_le c r (digit_number c r h)) (λ _.
+  cl (is_name_start c) _ _ n (λ h. ident_lt c r (grind (start_name c h))) (λ _. same))))))))))))))))))))))))))

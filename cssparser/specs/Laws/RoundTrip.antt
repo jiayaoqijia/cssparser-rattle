@@ -1,0 +1,428 @@
+-- Copyright 2026 The cssparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the serializers write is read back as the same value. The reader can't be made to end a string or an
+-- identifier early, so no value can turn into CSS of its own: this is the theorem against CSS injection.
+-- A value is "clean" if it has no NUL, which the reader turns into U+FFFD.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.cssparser.specs.Tokens use
+    Esc, Tok, at, cr, escape_value, escaped, fffd, hex, hex_value, hexing, ident, ident_like, is_digit, is_hex,
+    is_letter, is_name, is_name_start, is_newline, is_url_name, is_ws, more, name, pending, plain, pre, pre_pre,
+    quoted, skips, starts_ident, starts_number, string_body, string_token, token, token_at, valid_escape,
+    escape_valid, ws92
+from Rattle.cssparser.specs.Steps use t_name
+from Rattle.cssparser.specs.Write use
+    lit_ascii, char_esc, each, hex_digit, hex_esc, ident_rest, is_control, keeps, literal, write_byte, write_identifier,
+    write_name, write_string
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, not, true, ℕ, ⊤, ◌&&◌, ◌++◌, ◌+◌,
+    ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from std.List use append-nil, append_assoc
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- No NUL, and bytes
+abbrev pub Clean : List ℕ → Type 0
+Clean [] = ⊤
+Clean (b ∷ r) = (0 < b) × (b < 256) × Clean r
+
+-- What may follow an identifier: no byte of a name, no `\`, no `(` (which would make it a function) and no `>`
+-- (after `--` that would be `-->`). The end of the text is allowed.
+abbrev pub Stop : List ℕ → Type 0
+Stop s = (is_name (at s 0) ≡ false) × (eqb (at s 0) 92 ≡ false) × (eqb (at s 0) 40 ≡ false) × (eqb (at s 0) 62 ≡ false)
+
+-- ---- Bytes
+
+pub nl92 : is_newline 92 ≡ false
+unfolding is_newline
+nl92 = refl
+
+pub nm92 : is_name 92 ≡ false
+unfolding is_name is_name_start is_letter is_digit
+nm92 = refl
+
+pub nm45 : is_name 45 ≡ true
+unfolding is_name is_name_start is_letter is_digit
+nm45 = refl
+
+pub nl45 : is_newline 45 ≡ false
+unfolding is_newline
+nl45 = refl
+
+pub hx45 : is_hex 45 ≡ false
+unfolding is_hex is_digit
+hx45 = refl
+
+pub dg256 : is_digit 256 ≡ false
+unfolding is_digit
+dg256 = refl
+
+pub ws45 : is_ws 45 ≡ false
+unfolding is_ws is_newline
+ws45 = refl
+
+pub escape_small : (b : ℕ) → 0 < b → b < 128 → escape_value b ≡ [ b ]
+escape_small b z lt =
+    let x : (eqb b 0 || (leb 55296 b && leb b 57343) || ltb 1114111 b) ≡ false = grind in
+    let y : ltb b 128 ≡ true = grind in
+    rw (x, y) refl
+
+pub hex_back : (d : ℕ) → d < 16 → (hex_value (hex_digit d) ≡ d) × (is_hex (hex_digit d) ≡ true)
+    × (is_newline (hex_digit d) ≡ false)
+unfolding is_digit is_hex is_newline
+hex_back d lt = (grind, grind, grind)
+
+pub hex_head : (b : ℕ) (t : List ℕ) → at (hex_esc b ++ t) 0 ≡ 92
+hex_head b t = go (ltb 15 b) refl
+  where
+    go : (q : Bool) → ltb 15 b ≡ q → at (hex_esc b ++ t) 0 ≡ 92
+    go true e = rw e refl
+    go false e = rw e refl
+
+-- The second byte of a hex escape is no newline.
+pub hex_second : (b : ℕ) (t : List ℕ) → b < 128 → is_newline (at (hex_esc b ++ t) 1) ≡ false
+hex_second b t lt = go (ltb 15 b) refl
+  where
+    go : (q : Bool) → ltb 15 b ≡ q → is_newline (at (hex_esc b ++ t) 1) ≡ false
+    go true e = rw e (hex_back (b / 16) (omega (lt))).2
+    go false e = rw e (hex_back b (grind (e))).2
+
+-- ---- Strings
+
+pub s_space : (k v : ℕ) (t : List ℕ) → string_body 34 (hex k v) (32 ∷ t) ≡ pre (escape_value v) (string_body 34 plain t)
+unfolding is_hex is_digit is_ws is_newline
+s_space k v [] = refl
+s_space k v (y ∷ r) = refl
+
+pub s_hex : (b : ℕ) (t : List ℕ) → 0 < b → b < 128 → string_body 34 plain (hex_esc b ++ t) ≡ pre [ b ] (string_body 34 plain t)
+s_hex b t z lt = go (ltb 15 b) refl
+  where
+    go : (q : Bool) → ltb 15 b ≡ q → string_body 34 plain (hex_esc b ++ t) ≡ pre [ b ] (string_body 34 plain t)
+    go false e =
+        let h = hex_back b (grind (e)) in
+        rw (e, nl92, h.2, h.1, h.0, s_space 1 b t, escape_small b z lt) refl
+    go true e =
+        let hq = hex_back (b / 16) (omega (lt)) in
+        let hm = hex_back (b % 16) omega in
+        let sum : b / 16 * 16 + b % 16 ≡ b = omega in
+        rw (e, nl92, hq.2, hq.1, hq.0, hm.1, hm.0, sum, s_space 2 b t, escape_small b z lt) refl
+
+pub s_esc : (b : ℕ) (u : List ℕ) → 0 < b → literal 1 b ≡ false → (q r : Bool) → eqb b 34 ≡ q → eqb b 92 ≡ r
+    → string_body 34 plain (write_byte 1 b ++ u) ≡ pre [ b ] (string_body 34 plain u)
+unfolding is_newline is_hex is_digit
+s_esc b u z h true r e1 e2 = let p : b ≡ 34 = grind (e1) in rw p refl
+s_esc b u z h false true e1 e2 = let p : b ≡ 92 = grind (e2) in rw p refl
+s_esc b u z h false false e1 e2 =
+    let lt : b < 128 = lit_ascii 1 b omega h in
+    let f0 : eqb b 0 ≡ false = grind (z) in
+    let fc : is_control b ≡ true = grind (h, e1, e2, z) in
+    rw (e1, e2, f0, fc) (s_hex b u z lt)
+
+pub s_byte : (b : ℕ) (t : List ℕ) → 0 < b → string_body 34 plain (write_byte 1 b ++ t) ≡ pre [ b ] (string_body 34 plain t)
+unfolding is_newline is_hex is_digit
+s_byte b t z = go (literal 1 b) refl t
+  where
+    go : (l : Bool) → literal 1 b ≡ l → (u : List ℕ) → string_body 34 plain (write_byte 1 b ++ u) ≡ pre [ b ] (string_body 34 plain u)
+    go true h [] =
+        let f34 : eqb b 34 ≡ false = grind (h) in
+        let f92 : eqb b 92 ≡ false = grind (h) in
+        let f0 : eqb b 0 ≡ false = grind (h) in
+        let fc : is_control b ≡ false = grind (h) in
+        let fnl : is_newline b ≡ false = grind (h) in
+        grind_qf (f34, f92, f0, fc, fnl)
+    go true h (x ∷ r) =
+        let f34 : eqb b 34 ≡ false = grind (h) in
+        let f92 : eqb b 92 ≡ false = grind (h) in
+        let f0 : eqb b 0 ≡ false = grind (h) in
+        let fc : is_control b ≡ false = grind (h) in
+        let fnl : is_newline b ≡ false = grind (h) in
+        grind_qf (f34, f92, f0, fc, fnl)
+    go false h u = s_esc b u z h (eqb b 34) (eqb b 92) refl refl
+
+pub str_close : (s : List ℕ) → string_body 34 plain (34 ∷ s) ≡ ([], (s, false))
+str_close [] = refl
+str_close (x ∷ r) = refl
+
+pub str_write : (v s : List ℕ) → Clean v
+    → string_body 34 plain (each (write_byte 1) v ++ (34 ∷ s)) ≡ pre v (string_body 34 plain (34 ∷ s))
+str_write [] s c = refl
+str_write (b ∷ r) s c =
+    rw (append_assoc (write_byte 1 b) (each (write_byte 1) r) (34 ∷ s),
+        s_byte b (each (write_byte 1) r ++ (34 ∷ s)) c.0, str_write r s c.2,
+        pre_pre [ b ] r (string_body 34 plain (34 ∷ s))) refl
+
+-- A string, written and read back, is the same string, and the text after it is left as it was.
+pub string_back : (v s : List ℕ) → Clean v → token (write_string v ++ s) ≡ Some (quoted v, s)
+unfolding is_ws is_newline
+string_back v s c =
+    rw (append_assoc (each (write_byte 1) v) [ 34 ] s, str_write v s c, str_close s, append-nil v) refl
+
+-- ---- Names
+
+pub n_char : (b : ℕ) (s : List ℕ) → is_name b ≡ true → eqb b 0 ≡ false → name plain (b ∷ s) ≡ pre [ b ] (name plain s)
+n_char b [] n z = rw (z, n) refl
+n_char b (x ∷ r) n z = rw (z, n) refl
+
+pub n_esc : (c : ℕ) (s : List ℕ) → is_newline c ≡ false → is_hex c ≡ false → eqb c 0 ≡ false
+    → name plain (92 ∷ (c ∷ s)) ≡ pre [ c ] (name plain s)
+n_esc c s nl hx z = rw (nm92, escape_valid c nl, hx, z) refl
+
+pub n_space : (k v : ℕ) (s : List ℕ) → name (hex k v) (32 ∷ s) ≡ pre (escape_value v) (name plain s)
+unfolding is_hex is_digit is_ws is_newline
+n_space k v [] = refl
+n_space k v (y ∷ r) = refl
+
+pub n_hex : (b : ℕ) (t : List ℕ) → 0 < b → b < 128 → name plain (hex_esc b ++ t) ≡ pre [ b ] (name plain t)
+n_hex b t z lt = go (ltb 15 b) refl
+  where
+    go : (q : Bool) → ltb 15 b ≡ q → name plain (hex_esc b ++ t) ≡ pre [ b ] (name plain t)
+    go false e =
+        let h = hex_back b (grind (e)) in
+        rw (e, nm92, escape_valid (hex_digit b) h.2, h.1, h.0, n_space 1 b t, escape_small b z lt) refl
+    go true e =
+        let hq = hex_back (b / 16) (omega (lt)) in
+        let hm = hex_back (b % 16) omega in
+        let sum : b / 16 * 16 + b % 16 ≡ b = omega in
+        rw (e, nm92, escape_valid (hex_digit (b / 16)) hq.2, hq.1, hq.0, hm.1, hm.0, sum, n_space 2 b t,
+            escape_small b z lt) refl
+
+pub keeps_name : (b : ℕ) → b < 256 → keeps b ≡ true → is_name b ≡ true
+unfolding is_name is_name_start is_letter is_digit
+keeps_name b lt k = grind (k, lt)
+
+pub keeps_start : (b : ℕ) → b < 256 → keeps b ≡ true → is_digit b ≡ false → eqb b 45 ≡ false → is_name_start b ≡ true
+unfolding is_name_start is_letter is_digit
+keeps_start b lt k d m = grind (k, lt, d, m)
+
+pub keeps62 : (b : ℕ) → keeps b ≡ true → eqb b 62 ≡ false
+unfolding is_letter is_digit
+keeps62 b k = grind (k)
+
+pub other_bytes : (b : ℕ) → keeps b ≡ false → is_control b ≡ false → (is_newline b ≡ false) × (is_hex b ≡ false)
+unfolding is_newline is_hex is_digit is_letter
+other_bytes b k c = (grind (k, c), grind (k, c))
+
+pub n_byte : (b : ℕ) (t : List ℕ) → 0 < b → b < 256 → name plain (write_byte 0 b ++ t) ≡ pre [ b ] (name plain t)
+n_byte b t z lt = go (keeps b) (is_control b) refl refl
+  where
+    go : (k c : Bool) → keeps b ≡ k → is_control b ≡ c → name plain (write_byte 0 b ++ t) ≡ pre [ b ] (name plain t)
+    go true c e1 e2 = let f0 : eqb b 0 ≡ false = grind (z) in rw e1 (n_char b t (keeps_name b lt e1) f0)
+    go false true e1 e2 =
+        let f0 : eqb b 0 ≡ false = grind (z) in
+        rw (e1, f0, e2) (n_hex b t z (lit_ascii 0 b omega e1))
+    go false false e1 e2 =
+        let f0 : eqb b 0 ≡ false = grind (z) in
+        let o = other_bytes b e1 e2 in
+        rw (e1, f0, e2) (n_esc b t o.0 o.1 f0)
+
+pub name_write : (v s : List ℕ) → Clean v → name plain (write_name v ++ s) ≡ pre v (name plain s)
+name_write [] s c = refl
+name_write (b ∷ r) s c =
+    rw (append_assoc (write_byte 0 b) (write_name r) s, n_byte b (write_name r ++ s) c.0 c.1, name_write r s c.2,
+        pre_pre [ b ] r (name plain s)) refl
+
+pub stop_name : (s : List ℕ) → Stop s → name plain s ≡ ([], s)
+unfolding valid_escape
+stop_name [] st = refl
+stop_name (c ∷ []) st =
+    let z : eqb c 0 ≡ false = unfold is_name is_name_start in grind (st.0) in
+    rw (z, st.0, st.1) refl
+stop_name (c ∷ (b ∷ r)) st =
+    let z : eqb c 0 ≡ false = unfold is_name is_name_start in grind (st.0) in
+    rw (z, st.0, st.1) refl
+
+-- ---- Identifiers
+
+pub ir_digit : (b : ℕ) (r : List ℕ) → is_digit b ≡ true → ident_rest (b ∷ r) ≡ hex_esc b ++ write_name r
+ir_digit b r d = rw d refl
+
+pub ir_other : (b : ℕ) (r : List ℕ) → is_digit b ≡ false → ident_rest (b ∷ r) ≡ write_name (b ∷ r)
+ir_other b r d = rw d refl
+
+pub ir_name : (w s : List ℕ) → Clean w → name plain (ident_rest w ++ s) ≡ pre w (name plain s)
+ir_name [] s c = rw dg256 refl
+ir_name (b ∷ r) s c = go (is_digit b) refl
+  where
+    go : (q : Bool) → is_digit b ≡ q → name plain (ident_rest (b ∷ r) ++ s) ≡ pre (b ∷ r) (name plain s)
+    go true d =
+        let lt : b < 128 = unfold is_digit in grind (d) in
+        ap (λ w. name plain (w ++ s)) (ir_digit b r d) ∙ ap (name plain) (append_assoc (hex_esc b) (write_name r) s)
+          ∙ n_hex b (write_name r ++ s) c.0 lt ∙ ap (pre [ b ]) (name_write r s c.2) ∙ pre_pre [ b ] r (name plain s)
+    go false d = ap (λ w. name plain (w ++ s)) (ir_other b r d) ∙ name_write (b ∷ r) s c
+
+-- How `write_identifier` begins, by the first bytes of the value
+pub wi_minus : (b : ℕ) → eqb b 45 ≡ true → write_identifier [ b ] ≡ 92 ∷ [ 45 ]
+wi_minus b e = rw e refl
+
+pub wi_one : (b : ℕ) → eqb b 45 ≡ false → write_identifier [ b ] ≡ ident_rest [ b ]
+wi_one b e = rw e refl
+
+pub wi_dashes : (b b2 : ℕ) (r : List ℕ) → eqb b 45 ≡ true → eqb b2 45 ≡ true
+    → write_identifier (b ∷ (b2 ∷ r)) ≡ 45 ∷ (45 ∷ write_name r)
+wi_dashes b b2 r e e2 =
+    let l0 : eqb (length (b ∷ (b2 ∷ r))) 0 ≡ false = grind in
+    rw (l0, e, e2) refl
+
+pub wi_dash : (b b2 : ℕ) (r : List ℕ) → eqb b 45 ≡ true → eqb b2 45 ≡ false
+    → write_identifier (b ∷ (b2 ∷ r)) ≡ 45 ∷ ident_rest (b2 ∷ r)
+wi_dash b b2 r e e2 =
+    let l0 : eqb (length (b ∷ (b2 ∷ r))) 0 ≡ false = grind in
+    let l1 : eqb (length (b ∷ (b2 ∷ r))) 1 ≡ false = grind in
+    rw (l0, e, e2, l1) refl
+
+pub wi_rest : (b b2 : ℕ) (r : List ℕ) → eqb b 45 ≡ false → write_identifier (b ∷ (b2 ∷ r)) ≡ ident_rest (b ∷ (b2 ∷ r))
+wi_rest b b2 r e =
+    let l0 : eqb (length (b ∷ (b2 ∷ r))) 0 ≡ false = grind in
+    let l1 : eqb (length (b ∷ (b2 ∷ r))) 1 ≡ false = grind in
+    rw (l0, e, l1) refl
+
+pub ident_name : (v s : List ℕ) → Clean v → name plain (write_identifier v ++ s) ≡ pre v (name plain s)
+ident_name [] s c = refl
+ident_name (b ∷ []) s c = go (eqb b 45) refl
+  where
+    go : (q : Bool) → eqb b 45 ≡ q → name plain (write_identifier [ b ] ++ s) ≡ pre [ b ] (name plain s)
+    go true e =
+        let p : b ≡ 45 = grind (e) in
+        ap (λ w. name plain (w ++ s)) (wi_minus b e)
+          ∙ n_esc 45 s nl45 hx45 refl ∙ ap (λ x. pre [ x ] (name plain s)) (sym p)
+    go false e = ap (λ w. name plain (w ++ s)) (wi_one b e) ∙ ir_name [ b ] s c
+ident_name (b ∷ (b2 ∷ r)) s c = go (eqb b 45) (eqb b2 45) refl refl
+  where
+    go : (q q2 : Bool) → eqb b 45 ≡ q → eqb b2 45 ≡ q2
+        → name plain (write_identifier (b ∷ (b2 ∷ r)) ++ s) ≡ pre (b ∷ (b2 ∷ r)) (name plain s)
+    go true true e e2 =
+        let p : b ≡ 45 = grind (e) in
+        let p2 : b2 ≡ 45 = grind (e2) in
+        ap (λ w. name plain (w ++ s)) (wi_dashes b b2 r e e2)
+          ∙ n_char 45 (45 ∷ (write_name r ++ s)) nm45 refl ∙ ap (pre [ 45 ]) (n_char 45 (write_name r ++ s) nm45 refl)
+          ∙ ap (λ x. pre [ 45 ] (pre [ 45 ] x)) (name_write r s c.2.2)
+          ∙ ap (λ x. pre [ x ] (pre [ 45 ] (pre r (name plain s)))) (sym p)
+          ∙ ap (λ x. pre [ b ] (pre [ x ] (pre r (name plain s)))) (sym p2)
+          ∙ ap (pre [ b ]) (pre_pre [ b2 ] r (name plain s)) ∙ pre_pre [ b ] (b2 ∷ r) (name plain s)
+    go true false e e2 =
+        let p : b ≡ 45 = grind (e) in
+        ap (λ w. name plain (w ++ s)) (wi_dash b b2 r e e2)
+          ∙ n_char 45 (ident_rest (b2 ∷ r) ++ s) nm45 refl ∙ ap (pre [ 45 ]) (ir_name (b2 ∷ r) s c.2)
+          ∙ ap (λ x. pre [ x ] (pre (b2 ∷ r) (name plain s))) (sym p) ∙ pre_pre [ b ] (b2 ∷ r) (name plain s)
+    go false q2 e e2 = ap (λ w. name plain (w ++ s)) (wi_rest b b2 r e) ∙ ir_name (b ∷ (b2 ∷ r)) s c
+
+-- How a text starts that the reader takes for an identifier: with a name byte that is no digit and no `-`, or
+-- with a valid escape
+abbrev pub Head : List ℕ → Type 0
+Head x = ((is_name_start (at x 0) ≡ true) × (is_digit (at x 0) ≡ false) × (eqb (at x 0) 45 ≡ false))
+    ⊎ ((at x 0 ≡ 92) × (is_newline (at x 1) ≡ false))
+
+pub head_byte : (b : ℕ) (t : List ℕ) → 0 < b → b < 256 → is_digit b ≡ false → eqb b 45 ≡ false
+    → Head (write_byte 0 b ++ t)
+head_byte b t z lt d m = go (keeps b) (is_control b) refl refl
+  where
+    go : (k c : Bool) → keeps b ≡ k → is_control b ≡ c → Head (write_byte 0 b ++ t)
+    go true c e1 e2 = rw e1 (inl (keeps_start b lt e1 d m, d, m))
+    go false true e1 e2 =
+        let f0 : eqb b 0 ≡ false = grind (z) in
+        rw (e1, f0, e2) (inr (hex_head b t, hex_second b t (lit_ascii 0 b omega e1)))
+    go false false e1 e2 =
+        let f0 : eqb b 0 ≡ false = grind (z) in
+        rw (e1, f0, e2) (inr (refl, (other_bytes b e1 e2).0))
+
+pub rest_head : (b : ℕ) (r s : List ℕ) → Clean (b ∷ r) → eqb b 45 ≡ false → Head (ident_rest (b ∷ r) ++ s)
+rest_head b r s c m = go (is_digit b) refl
+  where
+    go : (q : Bool) → is_digit b ≡ q → Head (ident_rest (b ∷ r) ++ s)
+    go true d =
+        let lt : b < 128 = unfold is_digit in grind (d) in
+        subst (λ w. Head (w ++ s)) (sym (ir_digit b r d))
+          (subst Head (sym (append_assoc (hex_esc b) (write_name r) s))
+            (inr (hex_head b (write_name r ++ s), hex_second b (write_name r ++ s) lt)))
+    go false d =
+        subst (λ w. Head (w ++ s)) (sym (ir_other b r d))
+          (subst Head (sym (append_assoc (write_byte 0 b) (write_name r) s)) (head_byte b (write_name r ++ s) c.0 c.1 d m))
+
+pub not62 : (r s : List ℕ) → Clean r → Stop s → eqb (at (write_name r ++ s) 0) 62 ≡ false
+not62 [] s c st = st.3
+not62 (b ∷ r) s c st = go (keeps b) (is_control b) refl refl
+  where
+    go : (k q : Bool) → keeps b ≡ k → is_control b ≡ q → eqb (at (write_name (b ∷ r) ++ s) 0) 62 ≡ false
+    go true q e1 e2 = subst (λ w. eqb (at w 0) 62 ≡ false) (sym (append_assoc (write_byte 0 b) (write_name r) s)) (rw e1 (keeps62 b e1))
+    go false true e1 e2 =
+        let f0 : eqb b 0 ≡ false = grind (c.0) in
+        subst (λ w. eqb (at w 0) 62 ≡ false) (sym (append_assoc (write_byte 0 b) (write_name r) s))
+          (rw (e1, f0, e2, hex_head b (write_name r ++ s)) refl)
+    go false false e1 e2 =
+        let f0 : eqb b 0 ≡ false = grind (c.0) in
+        subst (λ w. eqb (at w 0) 62 ≡ false) (sym (append_assoc (write_byte 0 b) (write_name r) s)) (rw (e1, f0, e2) refl)
+
+-- ---- The token
+
+pub start_ws : (c : ℕ) → is_name_start c ≡ true → is_ws c ≡ false
+unfolding is_name_start is_letter is_ws is_newline
+start_ws c n = grind (n)
+
+pub no_head : Head [] → ⊥
+unfolding is_name_start is_letter
+no_head h = elim h [ inl a ↦ grind (a.0) | inr a ↦ grind (a.0) ]
+
+pub tok_a : (x : List ℕ) → Head x → token x ≡ Some (ident_like x)
+tok_a [] h = absurd (no_head h)
+tok_a (c ∷ r) h =
+    elim h [
+      inl a ↦ ap Some (t_name c r (start_ws c a.0) a.1 a.0)
+    | inr a ↦ rw (a.0, ws92, escape_valid (at r 0) a.1) refl
+    ]
+
+pub head_facts : (z : List ℕ) → Head z → (starts_number (45 ∷ z) ≡ false)
+    × ((eqb (at z 0) 45 && eqb (at z 1) 62) ≡ false) × (starts_ident (45 ∷ z) ≡ true)
+unfolding is_digit is_name_start is_letter valid_escape
+head_facts z h =
+    elim h [
+      inl a ↦ (grind (a.0, a.1, a.2), grind (a.2), grind (a.0))
+    | inr a ↦ (grind (a.0), grind (a.0), grind (a.0, a.1))
+    ]
+
+pub tok_b : (z : List ℕ) → Head z → token (45 ∷ z) ≡ Some (ident_like (45 ∷ z))
+tok_b z h = let f = head_facts z h in rw (ws45, f.0, f.1, f.2) refl
+
+pub tok_c : (y : List ℕ) → eqb (at y 0) 62 ≡ false → token (45 ∷ (45 ∷ y)) ≡ Some (ident_like (45 ∷ (45 ∷ y)))
+unfolding is_digit is_name_start is_letter
+tok_c y n = rw (ws45, n) refl
+
+pub tok_minus : (s : List ℕ) → token (92 ∷ (45 ∷ s)) ≡ Some (ident_like (92 ∷ (45 ∷ s)))
+unfolding is_ws is_newline valid_escape
+tok_minus s = refl
+
+pub tok_w : (v s : List ℕ) → Clean v → 0 < length v → Stop s
+    → token (write_identifier v ++ s) ≡ Some (ident_like (write_identifier v ++ s))
+tok_w [] s c nz st = absurd (omega (nz))
+tok_w (b ∷ []) s c nz st = go (eqb b 45) refl
+  where
+    go : (q : Bool) → eqb b 45 ≡ q → token (write_identifier [ b ] ++ s) ≡ Some (ident_like (write_identifier [ b ] ++ s))
+    go true e = subst (λ w. token (w ++ s) ≡ Some (ident_like (w ++ s))) (sym (wi_minus b e)) (tok_minus s)
+    go false e =
+        subst (λ w. token (w ++ s) ≡ Some (ident_like (w ++ s))) (sym (wi_one b e))
+          (tok_a (ident_rest [ b ] ++ s) (rest_head b [] s c e))
+tok_w (b ∷ (b2 ∷ r)) s c nz st = go (eqb b 45) (eqb b2 45) refl refl
+  where
+    go : (q q2 : Bool) → eqb b 45 ≡ q → eqb b2 45 ≡ q2
+        → token (write_identifier (b ∷ (b2 ∷ r)) ++ s) ≡ Some (ident_like (write_identifier (b ∷ (b2 ∷ r)) ++ s))
+    go true true e e2 =
+        subst (λ w. token (w ++ s) ≡ Some (ident_like (w ++ s))) (sym (wi_dashes b b2 r e e2))
+          (tok_c (write_name r ++ s) (not62 r s c.2.2 st))
+    go true false e e2 =
+        subst (λ w. token (w ++ s) ≡ Some (ident_like (w ++ s))) (sym (wi_dash b b2 r e e2))
+          (tok_b (ident_rest (b2 ∷ r) ++ s) (rest_head b2 r s c.2 e2))
+    go false q2 e e2 =
+        subst (λ w. token (w ++ s) ≡ Some (ident_like (w ++ s))) (sym (wi_rest b b2 r e))
+          (tok_a (ident_rest (b ∷ (b2 ∷ r)) ++ s) (rest_head b (b2 ∷ r) s c e))
+
+-- An identifier, written and read back, is the same identifier, and the text after it is left as it was.
+pub ident_back : (v s : List ℕ) → Clean v → 0 < length v → Stop s → token (write_identifier v ++ s) ≡ Some (ident v, s)
+ident_back v s c nz st =
+    let back : pre v (name plain s) ≡ (v, s) = rw (stop_name s st, append-nil v) refl in
+    let n : name plain (write_identifier v ++ s) ≡ (v, s) = ident_name v s c ∙ back in
+    let u : (is_url_name v && eqb (at s 0) 40) ≡ false = grind (st.2) in
+    rw (tok_w v s c nz st, n, u, st.2) refl
+
+-- A name, written and read back as a name, is the same name.
+pub name_back : (v s : List ℕ) → Clean v → Stop s → name plain (write_name v ++ s) ≡ (v, s)
+name_back v s c st = name_write v s c ∙ rw (stop_name s st, append-nil v) refl

@@ -1,0 +1,295 @@
+// Copyright 2026 The cssparser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Writing names, identifiers and strings back as CSS, with escapes where they are needed.
+
+ghost { from native.List use drop, get_or, length, take };
+ghost { from Rattle.core.specs.Text.Str use IsBoundary, between };
+use crate::Token;
+use crate::tokenizer::{byte_at, flush, is_digit};
+
+/// Appends a byte below 128.
+pub(crate) fn push_ascii(b: u32, out: &mut String)
+    requires { b < 128 }
+    ensures { out.new ≡ out.old ++ [ b ] }
+{
+    out.push((b as u8) as char);
+}
+
+pub(crate) fn hex_digit(d: u32) -> u32
+    requires { d < 16 }
+    ensures { result ≡ specs.hex_digit d }
+{
+    if d < 10 {
+        return 48 + d;
+    }
+    87 + d
+}
+
+/// `\`, the byte in hex, and a space
+pub(crate) fn hex_escape(b: u32, out: &mut String)
+    requires { b < 128 }
+    ensures { out.new ≡ out.old ++ specs.hex_esc b }
+{
+    push_ascii(92, out);
+    if b > 15 {
+        push_ascii(hex_digit(b / 16), out);
+        push_ascii(hex_digit(b % 16), out);
+        push_ascii(32, out);
+        return;
+    }
+    push_ascii(hex_digit(b), out);
+    push_ascii(32, out);
+}
+
+pub(crate) fn is_control(b: u32) -> bool
+    ensures { result ≡ specs.is_control b }
+{
+    (b >= 1 && b <= 31) || b == 127
+}
+
+/// Whether a byte is written as it is: in a name (mode 0), a quoted string (1) or an unquoted URL (2)
+pub(crate) fn literal(mode: u32, b: u32) -> bool
+    ensures { result ≡ specs.literal mode b }
+{
+    if mode == 0 {
+        return is_digit(b) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b == 45 || b >= 128;
+    }
+    if mode == 1 {
+        return !(b == 34 || b == 92 || b == 0 || is_control(b));
+    }
+    !(b <= 32 || b == 127 || b == 40 || b == 41 || b == 34 || b == 39 || b == 92)
+}
+
+/// Appends how a byte that isn't written as it is gets written
+pub(crate) fn push_escaped(mode: u32, b: u32, out: &mut String)
+    requires { (mode ≤ 2) × (specs.literal mode b ≡ false) }
+    ensures { out.new ≡ out.old ++ specs.write_byte mode b }
+{
+    if mode == 2 {
+        if b <= 32 || b == 127 {
+            hex_escape(b, out);
+            return;
+        }
+        push_ascii(92, out);
+        push_ascii(b, out);
+        return;
+    }
+    if mode == 1 && (b == 34 || b == 92) {
+        push_ascii(92, out);
+        push_ascii(b, out);
+        return;
+    }
+    if b == 0 {
+        out.push('\u{FFFD}');
+        return;
+    }
+    if is_control(b) {
+        hex_escape(b, out);
+        return;
+    }
+    push_ascii(92, out);
+    push_ascii(b, out);
+}
+
+/// Appends every byte of `v` from `from`, written as mode `mode` says
+pub(crate) fn write_from(v: &str, from: usize, mode: u32, out: &mut String)
+    requires { (from ≤ length v.now) × IsBoundary v.now from × (mode ≤ 2) }
+    ensures { out.new ≡ out.old ++ specs.each (specs.write_byte mode) (drop from v.now) }
+{
+    let s = v.as_bytes();
+    let mut i = from;
+    let mut start = from;
+    'scan: loop {
+        if i >= s.len() {
+            flush(v, start, i, out);
+            return;
+        }
+        let b = byte_at(s, i);
+        if literal(mode, b) {
+            i += 1;
+            continue 'scan;
+        }
+        flush(v, start, i, out);
+        push_escaped(mode, b, out);
+        i += 1;
+        start = i;
+    }
+}
+
+/// Writes a CSS name, like the name of a custom property.
+pub fn serialize_name(value: &str, dest: &mut String)
+    ensures { dest.new ≡ dest.old ++ specs.write_name value.now }
+{
+    write_from(value, 0, 0, dest);
+}
+
+fn ident_rest(value: &str, from: usize, dest: &mut String)
+    requires { (from ≤ length value.now) × IsBoundary value.now from }
+    ensures { dest.new ≡ dest.old ++ specs.ident_rest (drop from value.now) }
+{
+    let b = byte_at(value.as_bytes(), from);
+    if is_digit(b) {
+        hex_escape(b, dest);
+        write_from(value, from + 1, 0, dest);
+        return;
+    }
+    write_from(value, from, 0, dest);
+}
+
+/// Writes a CSS identifier, escaping what would be read otherwise.
+pub fn serialize_identifier(value: &str, dest: &mut String)
+    ensures { dest.new ≡ dest.old ++ specs.write_identifier value.now }
+{
+    let s = value.as_bytes();
+    if s.len() == 0 {
+        return;
+    }
+    if byte_at(s, 0) == 45 && byte_at(s, 1) == 45 {
+        push_ascii(45, dest);
+        push_ascii(45, dest);
+        write_from(value, 2, 0, dest);
+        return;
+    }
+    if s.len() == 1 && byte_at(s, 0) == 45 {
+        push_ascii(92, dest);
+        push_ascii(45, dest);
+        return;
+    }
+    if byte_at(s, 0) == 45 {
+        push_ascii(45, dest);
+        ident_rest(value, 1, dest);
+        return;
+    }
+    ident_rest(value, 0, dest);
+}
+
+/// Writes a double-quoted CSS string, escaping what would end it or be read otherwise.
+pub fn serialize_string(value: &str, dest: &mut String)
+    ensures { dest.new ≡ dest.old ++ specs.write_string value.now }
+{
+    push_ascii(34, dest);
+    write_from(value, 0, 1, dest);
+    push_ascii(34, dest);
+}
+
+/// Appends the decimal digits of `n`.
+pub(crate) fn push_decimal(n: u64, out: &mut String)
+    ensures { out.new ≡ out.old ++ specs.decimal n }
+{
+    if n >= 10 {
+        push_decimal(n / 10, out);
+    }
+    push_ascii((48 + n % 10) as u32, out);
+}
+
+/// An integer value, with `+` if the text had a sign and the value isn't negative
+pub(crate) fn push_int(sign: bool, v: i32, out: &mut String)
+    ensures { out.new ≡ out.old ++ specs.int_text sign v }
+{
+    if v < 0 {
+        push_ascii(45, out);
+        let m: i64 = -(v as i64);
+        push_decimal(m as u64, out);
+        return;
+    }
+    if sign {
+        push_ascii(43, out);
+    }
+    push_decimal(v as u64, out);
+}
+
+/// The unit of a dimension; one that would be read as an exponent starts with an escape.
+pub(crate) fn push_unit(unit: &str, out: &mut String)
+    ensures { out.new ≡ out.old ++ specs.unit_text unit.now }
+{
+    let s = unit.as_bytes();
+    let first = byte_at(s, 0);
+    if (first == 101 || first == 69) && (s.len() == 1 || byte_at(s, 1) == 45) {
+        out.push_str("\\65 ");
+        write_from(unit, 1, 0, out);
+        return;
+    }
+    serialize_identifier(unit, out);
+}
+
+fn push_url(value: &str, out: &mut String)
+    ensures { out.new ≡ out.old ++ specs.url_text value.now }
+{
+    out.push_str("url(");
+    write_from(value, 0, 2, out);
+    push_ascii(41, out);
+}
+
+/// Writes a token as CSS, as the crate's `ToCss` does. A number, percentage or dimension whose value isn't an
+/// integer gives false and writes nothing, since this port keeps no `f32` value.
+pub fn to_css(token: &Token, dest: &mut String) -> bool
+    ensures { (result, dest.new) ≡ specs.written dest.old (specs.shape token.now) }
+{
+    match token {
+        Token::Ident(v) => serialize_identifier(v.as_str(), dest),
+        Token::AtKeyword(v) => {
+            push_ascii(64, dest);
+            serialize_identifier(v.as_str(), dest);
+        }
+        Token::Hash(v) => {
+            push_ascii(35, dest);
+            serialize_name(v.as_str(), dest);
+        }
+        Token::IDHash(v) => {
+            push_ascii(35, dest);
+            serialize_identifier(v.as_str(), dest);
+        }
+        Token::QuotedString(v) => serialize_string(v.as_str(), dest),
+        Token::UnquotedUrl(v) => push_url(v.as_str(), dest),
+        Token::Delim(c) => dest.push(*c),
+        Token::Number(sign, Some(v)) => push_int(*sign, *v, dest),
+        Token::Number(_, None) => return false,
+        Token::Percentage(sign, Some(v)) => {
+            push_int(*sign, *v, dest);
+            push_ascii(37, dest);
+        }
+        Token::Percentage(_, None) => return false,
+        Token::Dimension(sign, Some(v), unit) => {
+            push_int(*sign, *v, dest);
+            push_unit(unit.as_str(), dest);
+        }
+        Token::Dimension(_, None, _) => return false,
+        Token::WhiteSpace(v) => dest.push_str(v.as_str()),
+        Token::Comment(v) => {
+            dest.push_str("/*");
+            dest.push_str(v.as_str());
+            dest.push_str("*/");
+        }
+        Token::Colon => push_ascii(58, dest),
+        Token::Semicolon => push_ascii(59, dest),
+        Token::Comma => push_ascii(44, dest),
+        Token::IncludeMatch => dest.push_str("~="),
+        Token::DashMatch => dest.push_str("|="),
+        Token::PrefixMatch => dest.push_str("^="),
+        Token::SuffixMatch => dest.push_str("$="),
+        Token::SubstringMatch => dest.push_str("*="),
+        Token::CDO => dest.push_str("<!--"),
+        Token::CDC => dest.push_str("-->"),
+        Token::Function(v) => {
+            serialize_identifier(v.as_str(), dest);
+            push_ascii(40, dest);
+        }
+        Token::ParenthesisBlock => push_ascii(40, dest),
+        Token::SquareBracketBlock => push_ascii(91, dest),
+        Token::CurlyBracketBlock => push_ascii(123, dest),
+        Token::BadUrl(v) => {
+            dest.push_str("url(");
+            dest.push_str(v.as_str());
+            push_ascii(41, dest);
+        }
+        Token::BadString(v) => {
+            push_ascii(34, dest);
+            write_from(v.as_str(), 0, 1, dest);
+        }
+        Token::CloseParenthesis => push_ascii(41, dest),
+        Token::CloseSquareBracket => push_ascii(93, dest),
+        Token::CloseCurlyBracket => push_ascii(125, dest),
+    }
+    true
+}

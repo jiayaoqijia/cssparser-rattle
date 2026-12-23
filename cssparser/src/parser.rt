@@ -1,0 +1,240 @@
+// Copyright 2026 The cssparser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! A parser over the tokens of a text, after the crate's `Parser`: it gives the tokens one by one, and after a token
+//! that opens a block, the next call moves past that block (CSS Syntax 3, 5.4.8, "consume a simple block").
+
+use crate::tokenizer::tokenize;
+use crate::Token;
+
+/// Which block a token opens: 1 for `(` and functions, 2 for `[`, 3 for `{`, else 0
+fn opens(t: &Token) -> u32 {
+    match t {
+        Token::Function(_) => 1,
+        Token::ParenthesisBlock => 1,
+        Token::SquareBracketBlock => 2,
+        Token::CurlyBracketBlock => 3,
+        _ => 0,
+    }
+}
+
+/// Which block a token closes, as `opens` counts them
+fn closes(t: &Token) -> u32 {
+    match t {
+        Token::CloseParenthesis => 1,
+        Token::CloseSquareBracket => 2,
+        Token::CloseCurlyBracket => 3,
+        _ => 0,
+    }
+}
+
+/// Where the block of kind `kind`, whose content starts at `from`, ends: just after its own closing bracket, or at the
+/// end. Blocks inside it are skipped with their content, and a closing bracket of another kind is content.
+fn block_end(tokens: &Vec<(Token, usize, usize)>, from: usize, kind: u32) -> usize {
+    let mut open: Vec<u32> = Vec::new();
+    open.push(kind);
+    let mut i = from;
+    while i < tokens.len() {
+        let t = &tokens[i].0;
+        i += 1;
+        let c = closes(t);
+        let o = opens(t);
+        if c != 0 {
+            let n = open.len();
+            if n > 0 && open[n - 1] == c {
+                open.pop();
+                if open.len() == 0 {
+                    return i;
+                }
+            }
+        } else if o != 0 {
+            open.push(o);
+        }
+    }
+    tokens.len()
+}
+
+/// The first token from `from` on that isn't a comment, or whitespace too if `spaces`
+fn skip_from(tokens: &Vec<(Token, usize, usize)>, from: usize, spaces: bool) -> usize {
+    let mut i = from;
+    while i < tokens.len() {
+        let skip = match &tokens[i].0 {
+            Token::Comment(_) => true,
+            Token::WhiteSpace(_) => spaces,
+            _ => false,
+        };
+        if !skip {
+            return i;
+        }
+        i += 1;
+    }
+    i
+}
+
+/// Where the parser stands, to go back to with `reset`
+#[derive(Drop)]
+pub struct ParserState {
+    at: usize,
+    pending: u32,
+}
+
+/// The tokens of a text, given one by one.
+#[derive(Drop)]
+pub struct Parser {
+    tokens: Vec<(Token, usize, usize)>,
+    at: usize,
+    pending: u32,
+    length: usize,
+}
+
+impl Parser {
+    pub fn new(text: &str) -> Parser {
+        Parser { tokens: tokenize(text), at: 0, pending: 0, length: text.len() }
+    }
+
+    /// Moves past a block that the last token opened.
+    fn finish_block(&mut self) {
+        if self.pending != 0 {
+            self.at = block_end(&self.tokens, self.at, self.pending);
+            self.pending = 0;
+        }
+    }
+
+    fn take(&mut self, spaces: bool, comments: bool) -> Option<&Token> {
+        self.finish_block();
+        if comments {
+            self.at = skip_from(&self.tokens, self.at, spaces);
+        } else if spaces {
+            self.at = skip_from(&self.tokens, self.at, true);
+        }
+        if self.at >= self.tokens.len() {
+            return None;
+        }
+        let k = self.at;
+        self.at = k + 1;
+        self.pending = opens(&self.tokens[k].0);
+        Some(&self.tokens[k].0)
+    }
+
+    /// The next token, comments and whitespace included; `None` at the end.
+    pub fn next_including_whitespace_and_comments(&mut self) -> Option<&Token> {
+        self.take(false, false)
+    }
+
+    /// The next token that isn't a comment; `None` at the end.
+    pub fn next_including_whitespace(&mut self) -> Option<&Token> {
+        self.take(false, true)
+    }
+
+    /// The next token that is neither whitespace nor a comment; `None` at the end.
+    pub fn next(&mut self) -> Option<&Token> {
+        self.take(true, true)
+    }
+
+    /// Whether only whitespace and comments are left. The parser doesn't move.
+    pub fn is_exhausted(&self) -> bool {
+        let mut i = self.at;
+        if self.pending != 0 {
+            i = block_end(&self.tokens, i, self.pending);
+        }
+        skip_from(&self.tokens, i, true) >= self.tokens.len()
+    }
+
+    /// The byte where the next token starts, or the length of the text at the end
+    pub fn position(&self) -> usize {
+        if self.at < self.tokens.len() {
+            self.tokens[self.at].1
+        } else {
+            self.length
+        }
+    }
+
+    pub fn state(&self) -> ParserState {
+        ParserState { at: self.at, pending: self.pending }
+    }
+
+    /// Goes back to where `state` was taken.
+    pub fn reset(&mut self, state: &ParserState) {
+        self.at = state.at;
+        self.pending = state.pending;
+    }
+
+    /// The value of the next token if it is an identifier
+    pub fn expect_ident(&mut self) -> Option<&String> {
+        match self.next() {
+            Some(Token::Ident(v)) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// The value of the next token if it is a quoted string
+    pub fn expect_string(&mut self) -> Option<&String> {
+        match self.next() {
+            Some(Token::QuotedString(v)) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// The name of the next token if it is a function
+    pub fn expect_function(&mut self) -> Option<&String> {
+        match self.next() {
+            Some(Token::Function(v)) => Some(v),
+            _ => None,
+        }
+    }
+
+    /// The value of the next token if it is a number with an integer value
+    pub fn expect_integer(&mut self) -> Option<i32> {
+        match self.next() {
+            Some(Token::Number(_, Some(v))) => Some(*v),
+            _ => None,
+        }
+    }
+
+    pub fn expect_colon(&mut self) -> bool {
+        match self.next() {
+            Some(Token::Colon) => true,
+            _ => false,
+        }
+    }
+
+    pub fn expect_semicolon(&mut self) -> bool {
+        match self.next() {
+            Some(Token::Semicolon) => true,
+            _ => false,
+        }
+    }
+
+    pub fn expect_comma(&mut self) -> bool {
+        match self.next() {
+            Some(Token::Comma) => true,
+            _ => false,
+        }
+    }
+
+    pub fn expect_curly_bracket_block(&mut self) -> bool {
+        match self.next() {
+            Some(Token::CurlyBracketBlock) => true,
+            _ => false,
+        }
+    }
+
+    pub fn expect_parenthesis_block(&mut self) -> bool {
+        match self.next() {
+            Some(Token::ParenthesisBlock) => true,
+            _ => false,
+        }
+    }
+
+    pub fn expect_square_bracket_block(&mut self) -> bool {
+        match self.next() {
+            Some(Token::SquareBracketBlock) => true,
+            _ => false,
+        }
+    }
+
+    /// Whether only whitespace and comments are left. The parser doesn't move.
+    pub fn expect_exhausted(&mut self) -> bool {
+        self.is_exhausted()
+    }
+}

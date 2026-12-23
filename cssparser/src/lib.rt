@@ -1,0 +1,52 @@
+// Copyright 2026 The cssparser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! A CSS tokenizer, a parser over its tokens, and serializers by CSS Syntax Level 3, after the Rust crate `cssparser`.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod parser;
+mod serializer;
+mod tokenizer;
+
+pub use parser::{Parser, ParserState};
+pub use serializer::{serialize_identifier, serialize_name, serialize_string, to_css};
+pub use tokenizer::tokenize;
+
+/// One token of CSS Syntax Level 3. Values are the text with escapes read; a number keeps its sign and
+/// its integer value, which is none for a number with a fraction or an exponent.
+#[derive(Drop)]
+pub enum Token {
+    Ident(String),
+    AtKeyword(String),
+    Hash(String),
+    IDHash(String),
+    QuotedString(String),
+    UnquotedUrl(String),
+    Delim(char),
+    Number(bool, Option<i32>),
+    Percentage(bool, Option<i32>),
+    Dimension(bool, Option<i32>, String),
+    WhiteSpace(String),
+    Comment(String),
+    Colon,
+    Semicolon,
+    Comma,
+    IncludeMatch,
+    DashMatch,
+    PrefixMatch,
+    SuffixMatch,
+    SubstringMatch,
+    CDO,
+    CDC,
+    Function(String),
+    ParenthesisBlock,
+    SquareBracketBlock,
+    CurlyBracketBlock,
+    BadUrl(String),
+    BadString(String),
+    CloseParenthesis,
+    CloseSquareBracket,
+    CloseCurlyBracket,
+}

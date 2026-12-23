@@ -1,0 +1,512 @@
+-- Copyright 2026 The cssparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What one byte does to each definition of the tokenizer, at a position of a text. The code takes these steps.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Text.Str use IsBoundary, between, is_utf8
+from Rattle.cssparser.specs.Text use between_empty, between_step, drop_end, drop_step, get_or_drop, split_at
+from native.List use drop-drop, length-drop
+from Rattle.cssparser.specs.Tokens use
+    Esc, digits_from, after_skip, non_printable, remnants, skip_ws, string_body, url_body, url_end, is_ws, is_digit, is_letter, is_name_start, at, cr, escaped, esc_of, fffd, hex, hex_value, hexing, is_hex, is_name, is_newline, more,
+    name, pending, plain, pre, pre_pre, skips, valid_escape, token, token_at, close_curly, close_paren,
+    close_square, colon, comma, curly_block, paren_block, semicolon, square_block, dash_match, include_match,
+    match_or, prefix_match, substring_match, suffix_match, cdc, cdo, comment, comment_body, delim, at_keyword,
+    starts_ident, starts_number, numeric, ident_like, hash_token, string_token
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, drop, eqb, false, inl, inr, length, true, ℕ, ◌&&◌, ◌++◌, ◌+◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌,
+    ◌⊎◌, ◌^◌, ◌||◌, ◌-◌, ◌*◌
+from native.List use get_or
+from RattleGenerated.Prelude use None, Option, Some
+from std.List use append-nil, append_assoc
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- ---- Moving along the text
+
+-- Output already written, the text not yet copied, and what the definition gives from the position
+pub jump : {R : Type 0} (t w : List ℕ) (start i j : ℕ) (x : List ℕ) (a b : List ℕ × R) → a ≡ pre x b
+    → pre (w ++ between t start i) a ≡ pre (((w ++ between t start i) ++ x) ++ between t j j) b
+jump {R} t w start i j x a b e = rw (e, pre_pre (w ++ between t start i) x b, between_empty t j, append-nil) refl
+
+pub run : {R : Type 0} (t w : List ℕ) (start i : ℕ) (a b : List ℕ × R) → start ≤ i → i < length t
+    → a ≡ pre [ get_or t i 256 ] b → pre (w ++ between t start i) a ≡ pre (w ++ between t start (suc i)) b
+run {R} t w start i a b le lt e =
+    rw (e, pre_pre (w ++ between t start i) [ get_or t i 256 ] b, between_step t start i le lt)
+      (ap (λ l. (l ++ b.0, b.1)) (append_assoc w (between t start i) [ get_or t i 256 ]))
+
+pub resume : {R : Type 0} (t w : List ℕ) (start i : ℕ) (a b : List ℕ × R) → suc i < length t
+    → a ≡ pre [ get_or t (suc i) 256 ] b
+    → pre (w ++ between t start i) a ≡ pre ((w ++ between t start i) ++ between t (suc i) (suc (suc i))) b
+resume {R} t w start i a b lt e =
+    let le : suc i ≤ suc i = omega in
+    rw (e, pre_pre (w ++ between t start i) [ get_or t (suc i) 256 ] b, between_step t (suc i) (suc i) le lt, between_empty t (suc i)) refl
+
+-- ---- Escapes
+
+pending_cond : (b : Bool) → pending (cond b cr plain) ≡ []
+pending_cond true = refl
+pending_cond false = refl
+
+pub pending_skip : (m : Esc) (c : ℕ) → pending (after_skip m c) ≡ []
+pending_skip plain c = refl
+pending_skip (hex k v) c = pending_cond (eqb c 13)
+pending_skip cr c = refl
+
+pub pending_other : (kind k v : ℕ) → (kind ≡ 1 → ⊥) → pending (esc_of kind k v) ≡ []
+pending_other zero k v h = refl
+pending_other (suc zero) k v h = absurd (h refl)
+pending_other (suc (suc n)) k v h = refl
+
+-- ---- Names
+
+pub name_end : (m : Esc) (t : List ℕ) (i : ℕ) → length t ≤ i → name m (drop i t) ≡ (pending m, [])
+name_end m t i le = rw (drop_end t i le) refl
+
+pub name_more : (m : Esc) (t : List ℕ) (i : ℕ) → i < length t → hexing m (at t i) ≡ true
+    → name m (drop i t) ≡ name (more m (at t i)) (drop (suc i) t)
+name_more m t i lt h =
+    let p = split_at t i lt in
+    elim p.1 [ inl two ↦ rw (p.0, two.1, h) refl | inr one ↦ rw (p.0, one.1, h) refl ]
+
+pub name_flush : (m : Esc) (t : List ℕ) (i : ℕ) → i < length t → hexing m (at t i) ≡ false
+    → skips m (at t i) ≡ false → name m (drop i t) ≡ pre (pending m) (name plain (drop i t))
+name_flush m t i lt h s =
+    let p = split_at t i lt in
+    elim p.1 [ inl two ↦ rw (p.0, two.1, h, s) refl | inr one ↦ rw (p.0, one.1, h, s) refl ]
+
+pub name_skip : (m : Esc) (t : List ℕ) (i : ℕ) → i < length t → hexing m (at t i) ≡ false
+    → skips m (at t i) ≡ true → name m (drop i t) ≡ pre (pending m) (name (after_skip m (at t i)) (drop (suc i) t))
+name_skip m t i lt h s =
+    let p = split_at t i lt in
+    elim p.1 [
+      inl two ↦ rw (p.0, two.1, h, s) refl
+    | inr one ↦ rw (p.0, one.1, h, s, pending_skip m (get_or t i 256)) refl
+    ]
+
+pub name_nul : (t : List ℕ) (i : ℕ) → i < length t → at t i ≡ 0
+    → name plain (drop i t) ≡ pre fffd (name plain (drop (suc i) t))
+name_nul t i lt z =
+    let p = split_at t i lt in
+    elim p.1 [ inl two ↦ rw (p.0, two.1, z) refl | inr one ↦ rw (p.0, one.1, z) refl ]
+
+pub name_char : (t : List ℕ) (i : ℕ) → i < length t → is_name (at t i) ≡ true → eqb (at t i) 0 ≡ false
+    → name plain (drop i t) ≡ pre [ at t i ] (name plain (drop (suc i) t))
+name_char t i lt n z =
+    let p = split_at t i lt in
+    elim p.1 [ inl two ↦ rw (p.0, two.1, z, n) refl | inr one ↦ rw (p.0, one.1, z, n) refl ]
+
+pub name_bs_end : (t : List ℕ) (i : ℕ) → i < length t → length t ≡ suc i → at t i ≡ 92
+    → name plain (drop i t) ≡ pre fffd (name plain (drop (suc i) t))
+unfolding is_name is_name_start is_letter is_digit
+name_bs_end t i lt e c =
+    let p = split_at t i lt in
+    elim p.1 [ inl two ↦ absurd (omega (two.0, e)) | inr one ↦ rw (p.0, one.1, c) refl ]
+
+pub name_bs_hex : (t : List ℕ) (i : ℕ) → suc i < length t → at t i ≡ 92 → is_newline (at t (suc i)) ≡ false
+    → is_hex (at t (suc i)) ≡ true
+    → name plain (drop i t) ≡ name (hex 1 (hex_value (at t (suc i)))) (drop (suc (suc i)) t)
+unfolding is_name is_name_start is_letter is_digit valid_escape
+name_bs_hex t i lt c nl hx =
+    let p = split_at t i (omega lt) in
+    elim p.1 [ inl two ↦ rw (p.0, two.1, c, nl, hx) refl | inr one ↦ absurd (omega (lt, one.0)) ]
+
+pub name_bs_esc : (t : List ℕ) (i : ℕ) → suc i < length t → at t i ≡ 92 → is_newline (at t (suc i)) ≡ false
+    → is_hex (at t (suc i)) ≡ false
+    → name plain (drop i t) ≡ pre (escaped (at t (suc i))) (name plain (drop (suc (suc i)) t))
+unfolding is_name is_name_start is_letter is_digit valid_escape
+name_bs_esc t i lt c nl hx =
+    let p = split_at t i (omega lt) in
+    elim p.1 [ inl two ↦ rw (p.0, two.1, c, nl, hx) refl | inr one ↦ absurd (omega (lt, one.0)) ]
+
+not_bs : (c : ℕ) → valid_escape c 256 ≡ false → eqb c 92 ≡ false
+unfolding valid_escape is_newline
+not_bs c v = grind (v)
+
+pub name_stop : (t : List ℕ) (i : ℕ) → i < length t → eqb (at t i) 0 ≡ false → is_name (at t i) ≡ false
+    → valid_escape (at t i) (at t (suc i)) ≡ false → name plain (drop i t) ≡ ([], drop i t)
+name_stop t i lt z n v =
+    let p = split_at t i lt in
+    elim p.1 [
+      inl two ↦ rw (p.0, two.1, z, n, v) refl
+    | inr one ↦ rw (p.0, one.1, z, n, not_bs (get_or t i 256) (subst (λ x. valid_escape (get_or t i 256) x ≡ false) one.2 v)) refl
+    ]
+
+-- ---- The state of the name reader: `w` is written, the text from `start` to `i` is still to copy, and the escape
+-- state is `kind`, `k`, `v`. Reading on from there gives what reading from `from` gives.
+
+abbrev pub NameAt : (s t w0 : List ℕ) (from : ℕ) (w : List ℕ) (i start kind k v : ℕ) → Type 0
+NameAt s t w0 from w i start kind k v =
+    (s ≡ t) × (is_utf8 t ≡ true) × (from ≤ start) × (start ≤ i) × (i ≤ length t) × IsBoundary t start
+    × (kind ≤ 2) × ((kind ≡ 0) ⊎ (start ≡ i)) × (kind ≡ 1 → (k ≤ 6) × (v < 16 ^ k))
+    × (pre (w ++ between t start i) (name (esc_of kind k v) (drop i t)) ≡ pre w0 (name plain (drop from t)))
+
+-- ---- Any reader with escapes: what it does at a byte of an escape. `e` is what it gives at the end.
+
+abbrev pub Escapes : {R : Type 0} → (Esc → List ℕ → List ℕ × R) → R → Type 0
+Escapes f e =
+    ((m : Esc) → f m [] ≡ (pending m, e))
+    × ((m : Esc) (c : ℕ) (r : List ℕ) → hexing m c ≡ true → f m (c ∷ r) ≡ f (more m c) r)
+    × ((m : Esc) (c : ℕ) (r : List ℕ) → hexing m c ≡ false → skips m c ≡ true
+       → f m (c ∷ r) ≡ pre (pending m) (f (after_skip m c) r))
+    × ((m : Esc) (c : ℕ) (r : List ℕ) → hexing m c ≡ false → skips m c ≡ false
+       → f m (c ∷ r) ≡ pre (pending m) (f plain (c ∷ r)))
+
+pub string_escapes : (q : ℕ) → Escapes (string_body q) ([], false)
+string_escapes q = (λ m. refl, more_case, skip_case, flush_case)
+  where
+    more_case : (m : Esc) (c : ℕ) (r : List ℕ) → hexing m c ≡ true → string_body q m (c ∷ r) ≡ string_body q (more m c) r
+    more_case m c [] h = rw h refl
+    more_case m c (b ∷ r) h = rw h refl
+    skip_case : (m : Esc) (c : ℕ) (r : List ℕ) → hexing m c ≡ false → skips m c ≡ true
+        → string_body q m (c ∷ r) ≡ pre (pending m) (string_body q (after_skip m c) r)
+    skip_case m c [] h s = rw (h, s, pending_skip m c) refl
+    skip_case m c (b ∷ r) h s = rw (h, s) refl
+    flush_case : (m : Esc) (c : ℕ) (r : List ℕ) → hexing m c ≡ false → skips m c ≡ false
+        → string_body q m (c ∷ r) ≡ pre (pending m) (string_body q plain (c ∷ r))
+    flush_case m c [] h s = rw (h, s) refl
+    flush_case m c (b ∷ r) h s = rw (h, s) refl
+
+pub url_escapes : Escapes url_body ([], false)
+url_escapes = (λ m. refl, more_case, skip_case, flush_case)
+  where
+    more_case : (m : Esc) (c : ℕ) (r : List ℕ) → hexing m c ≡ true → url_body m (c ∷ r) ≡ url_body (more m c) r
+    more_case m c [] h = rw h refl
+    more_case m c (b ∷ r) h = rw h refl
+    skip_case : (m : Esc) (c : ℕ) (r : List ℕ) → hexing m c ≡ false → skips m c ≡ true
+        → url_body m (c ∷ r) ≡ pre (pending m) (url_body (after_skip m c) r)
+    skip_case m c [] h s = rw (h, s, pending_skip m c) refl
+    skip_case m c (b ∷ r) h s = rw (h, s) refl
+    flush_case : (m : Esc) (c : ℕ) (r : List ℕ) → hexing m c ≡ false → skips m c ≡ false
+        → url_body m (c ∷ r) ≡ pre (pending m) (url_body plain (c ∷ r))
+    flush_case m c [] h s = rw (h, s) refl
+    flush_case m c (b ∷ r) h s = rw (h, s) refl
+
+-- The state of a reader with escapes, as `NameAt` is for names
+abbrev pub BodyAt : {R : Type 0} → (Esc → List ℕ → List ℕ × R) → (s t w0 : List ℕ) (from : ℕ) (w : List ℕ)
+    (i start kind k v : ℕ) → Type 0
+BodyAt f s t w0 from w i start kind k v =
+    (s ≡ t) × (is_utf8 t ≡ true) × (from ≤ start) × (start ≤ i) × (i ≤ length t) × IsBoundary t start
+    × (kind ≤ 2) × ((kind ≡ 0) ⊎ (start ≡ i)) × (kind ≡ 1 → (k ≤ 6) × (v < 16 ^ k))
+    × (pre (w ++ between t start i) (f (esc_of kind k v) (drop i t)) ≡ pre w0 (f plain (drop from t)))
+
+-- ---- Strings, outside an escape
+
+pub s_quote : (q : ℕ) (t : List ℕ) (i : ℕ) → i < length t → eqb (get_or t i 256) q ≡ true
+    → string_body q plain (drop i t) ≡ ([], (drop (suc i) t, false))
+s_quote q t i lt hq =
+    let p = split_at t i lt in
+    elim p.1 [ inl two ↦ rw (p.0, two.1, hq) refl | inr one ↦ rw (p.0, one.1, hq) refl ]
+
+pub s_newline : (q : ℕ) (t : List ℕ) (i : ℕ) → i < length t → eqb (get_or t i 256) q ≡ false
+    → is_newline (get_or t i 256) ≡ true → string_body q plain (drop i t) ≡ ([], (drop i t, true))
+s_newline q t i lt hq hn =
+    let p = split_at t i lt in
+    elim p.1 [ inl two ↦ rw (p.0, two.1, hq, hn) refl | inr one ↦ rw (p.0, one.1, hq, hn) refl ]
+
+pub s_bs_end : (q : ℕ) (t : List ℕ) (i : ℕ) → i < length t → length t ≡ suc i → eqb (get_or t i 256) q ≡ false
+    → is_newline (get_or t i 256) ≡ false → get_or t i 256 ≡ 92
+    → string_body q plain (drop i t) ≡ ([], (drop (suc i) t, false))
+s_bs_end q t i lt el hq hn c =
+    let p = split_at t i lt in
+    elim p.1 [ inl two ↦ absurd (omega (two.0, el)) | inr one ↦ rw (p.0, one.1, hq, hn, c) refl ]
+
+pub s_bs_nl : (q : ℕ) (t : List ℕ) (i : ℕ) → suc i < length t → eqb (get_or t i 256) q ≡ false
+    → is_newline (get_or t i 256) ≡ false → get_or t i 256 ≡ 92 → is_newline (get_or t (suc i) 256) ≡ true
+    → string_body q plain (drop i t)
+      ≡ string_body q (cond (eqb (get_or t (suc i) 256) 13) cr plain) (drop (suc (suc i)) t)
+s_bs_nl q t i lt hq hn c bn =
+    let p = split_at t i (omega lt) in
+    elim p.1 [ inl two ↦ rw (p.0, two.1, hq, hn, c, bn) refl | inr one ↦ absurd (omega (lt, one.0)) ]
+
+pub s_bs_hex : (q : ℕ) (t : List ℕ) (i : ℕ) → suc i < length t → eqb (get_or t i 256) q ≡ false
+    → is_newline (get_or t i 256) ≡ false → get_or t i 256 ≡ 92 → is_newline (get_or t (suc i) 256) ≡ false
+    → is_hex (get_or t (suc i) 256) ≡ true
+    → string_body q plain (drop i t) ≡ string_body q (hex 1 (hex_value (get_or t (suc i) 256))) (drop (suc (suc i)) t)
+s_bs_hex q t i lt hq hn c bn bh =
+    let p = split_at t i (omega lt) in
+    elim p.1 [ inl two ↦ rw (p.0, two.1, hq, hn, c, bn, bh) refl | inr one ↦ absurd (omega (lt, one.0)) ]
+
+pub s_bs_esc : (q : ℕ) (t : List ℕ) (i : ℕ) → suc i < length t → eqb (get_or t i 256) q ≡ false
+    → is_newline (get_or t i 256) ≡ false → get_or t i 256 ≡ 92 → is_newline (get_or t (suc i) 256) ≡ false
+    → is_hex (get_or t (suc i) 256) ≡ false
+    → string_body q plain (drop i t) ≡ pre (escaped (get_or t (suc i) 256)) (string_body q plain (drop (suc (suc i)) t))
+s_bs_esc q t i lt hq hn c bn bh =
+    let p = split_at t i (omega lt) in
+    elim p.1 [ inl two ↦ rw (p.0, two.1, hq, hn, c, bn, bh) refl | inr one ↦ absurd (omega (lt, one.0)) ]
+
+pub s_nul : (q : ℕ) (t : List ℕ) (i : ℕ) → i < length t → eqb (get_or t i 256) q ≡ false
+    → is_newline (get_or t i 256) ≡ false → get_or t i 256 ≡ 0
+    → string_body q plain (drop i t) ≡ pre fffd (string_body q plain (drop (suc i) t))
+s_nul q t i lt hq hn c =
+    let p = split_at t i lt in
+    elim p.1 [ inl two ↦ rw (p.0, two.1, hq, hn, c) refl | inr one ↦ rw (p.0, one.1, hq, hn, c) refl ]
+
+pub s_char : (q : ℕ) (t : List ℕ) (i : ℕ) → i < length t → eqb (get_or t i 256) q ≡ false
+    → is_newline (get_or t i 256) ≡ false → eqb (get_or t i 256) 92 ≡ false → eqb (get_or t i 256) 0 ≡ false
+    → string_body q plain (drop i t) ≡ pre [ get_or t i 256 ] (string_body q plain (drop (suc i) t))
+s_char q t i lt hq hn n92 n0 =
+    let p = split_at t i lt in
+    elim p.1 [ inl two ↦ rw (p.0, two.1, hq, hn, n92, n0) refl | inr one ↦ rw (p.0, one.1, hq, hn, n92, n0) refl ]
+
+-- ---- URLs, outside an escape
+
+pub u_close : (t : List ℕ) (i : ℕ) → i < length t → get_or t i 256 ≡ 41
+    → url_body plain (drop i t) ≡ ([], (drop (suc i) t, false))
+u_close t i lt c =
+    let p = split_at t i lt in
+    elim p.1 [ inl two ↦ rw (p.0, two.1, c) refl | inr one ↦ rw (p.0, one.1, c) refl ]
+
+pub u_ws : (t : List ℕ) (i : ℕ) → i < length t → eqb (get_or t i 256) 41 ≡ false → is_ws (get_or t i 256) ≡ true
+    → url_body plain (drop i t) ≡ url_end (drop (suc i) t)
+u_ws t i lt n41 w =
+    let p = split_at t i lt in
+    elim p.1 [ inl two ↦ rw (p.0, two.1, n41, w) refl | inr one ↦ rw (p.0, one.1, n41, w) refl ]
+
+pub u_bad : (t : List ℕ) (i : ℕ) → i < length t → eqb (get_or t i 256) 41 ≡ false
+    → is_ws (get_or t i 256) ≡ false
+    → (eqb (get_or t i 256) 34 || eqb (get_or t i 256) 39 || eqb (get_or t i 256) 40
+       || non_printable (get_or t i 256)) ≡ true
+    → url_body plain (drop i t) ≡ ([], ([], true))
+u_bad t i lt n41 w b =
+    let p = split_at t i lt in
+    elim p.1 [ inl two ↦ rw (p.0, two.1, n41, w, b) refl | inr one ↦ rw (p.0, one.1, n41, w, b) refl ]
+
+pub u_bs_end : (t : List ℕ) (i : ℕ) → i < length t → length t ≡ suc i → get_or t i 256 ≡ 92
+    → is_ws 92 ≡ false → non_printable 92 ≡ false → url_body plain (drop i t) ≡ pre fffd (url_body plain (drop (suc i) t))
+u_bs_end t i lt el c w np =
+    let p = split_at t i lt in
+    elim p.1 [ inl two ↦ absurd (omega (two.0, el)) | inr one ↦ rw (p.0, one.1, c, w, np) refl ]
+
+pub u_bs_nl : (t : List ℕ) (i : ℕ) → suc i < length t → get_or t i 256 ≡ 92 → is_ws 92 ≡ false
+    → non_printable 92 ≡ false → is_newline (get_or t (suc i) 256) ≡ true → url_body plain (drop i t) ≡ ([], ([], true))
+u_bs_nl t i lt c w np bn =
+    let p = split_at t i (omega lt) in
+    elim p.1 [ inl two ↦ rw (p.0, two.1, c, w, np, bn) refl | inr one ↦ absurd (omega (lt, one.0)) ]
+
+pub u_bs_hex : (t : List ℕ) (i : ℕ) → suc i < length t → get_or t i 256 ≡ 92 → is_ws 92 ≡ false
+    → non_printable 92 ≡ false → is_newline (get_or t (suc i) 256) ≡ false → is_hex (get_or t (suc i) 256) ≡ true
+    → url_body plain (drop i t) ≡ url_body (hex 1 (hex_value (get_or t (suc i) 256))) (drop (suc (suc i)) t)
+u_bs_hex t i lt c w np bn bh =
+    let p = split_at t i (omega lt) in
+    elim p.1 [ inl two ↦ rw (p.0, two.1, c, w, np, bn, bh) refl | inr one ↦ absurd (omega (lt, one.0)) ]
+
+pub u_bs_esc : (t : List ℕ) (i : ℕ) → suc i < length t → get_or t i 256 ≡ 92 → is_ws 92 ≡ false
+    → non_printable 92 ≡ false → is_newline (get_or t (suc i) 256) ≡ false → is_hex (get_or t (suc i) 256) ≡ false
+    → url_body plain (drop i t) ≡ pre (escaped (get_or t (suc i) 256)) (url_body plain (drop (suc (suc i)) t))
+u_bs_esc t i lt c w np bn bh =
+    let p = split_at t i (omega lt) in
+    elim p.1 [ inl two ↦ rw (p.0, two.1, c, w, np, bn, bh) refl | inr one ↦ absurd (omega (lt, one.0)) ]
+
+pub u_nul : (t : List ℕ) (i : ℕ) → i < length t → get_or t i 256 ≡ 0 → is_ws 0 ≡ false → non_printable 0 ≡ false
+    → url_body plain (drop i t) ≡ pre fffd (url_body plain (drop (suc i) t))
+u_nul t i lt c w np =
+    let p = split_at t i lt in
+    elim p.1 [ inl two ↦ rw (p.0, two.1, c, w, np) refl | inr one ↦ rw (p.0, one.1, c, w, np) refl ]
+
+pub u_char : (t : List ℕ) (i : ℕ) → i < length t → eqb (get_or t i 256) 41 ≡ false
+    → is_ws (get_or t i 256) ≡ false
+    → (eqb (get_or t i 256) 34 || eqb (get_or t i 256) 39 || eqb (get_or t i 256) 40
+       || non_printable (get_or t i 256)) ≡ false
+    → eqb (get_or t i 256) 92 ≡ false → eqb (get_or t i 256) 0 ≡ false
+    → url_body plain (drop i t) ≡ pre [ get_or t i 256 ] (url_body plain (drop (suc i) t))
+u_char t i lt n41 w b n92 n0 =
+    let p = split_at t i lt in
+    elim p.1 [ inl two ↦ rw (p.0, two.1, n41, w, b, n92, n0) refl | inr one ↦ rw (p.0, one.1, n41, w, b, n92, n0) refl ]
+
+-- ---- Whitespace skipped, and the rest of a bad URL
+
+pub skip_more : (t : List ℕ) (i : ℕ) → i < length t → is_ws (get_or t i 256) ≡ true
+    → skip_ws (drop i t) ≡ skip_ws (drop (suc i) t)
+skip_more t i lt w = rw (drop_step t i lt, w) refl
+
+pub skip_stop : (t : List ℕ) (i : ℕ) → (length t ≤ i ⊎ ((i < length t) × (is_ws (get_or t i 256) ≡ false)))
+    → skip_ws (drop i t) ≡ drop i t
+skip_stop t i (inl le) = rw (drop_end t i le) refl
+skip_stop t i (inr h) = rw (drop_step t i h.0, h.1) refl
+
+pub rem_close : (t : List ℕ) (i : ℕ) → i < length t → get_or t i 256 ≡ 41 → remnants (drop i t) ≡ ([], drop (suc i) t)
+rem_close t i lt c =
+    let p = split_at t i lt in
+    elim p.1 [ inl two ↦ rw (p.0, two.1, c) refl | inr one ↦ rw (p.0, one.1, c) refl ]
+
+pub rem_pair : (t : List ℕ) (i : ℕ) → suc i < length t → eqb (get_or t i 256) 41 ≡ false
+    → valid_escape (get_or t i 256) (get_or t (suc i) 256) ≡ true
+    → remnants (drop i t) ≡ pre (get_or t i 256 ∷ [ get_or t (suc i) 256 ]) (remnants (drop (suc (suc i)) t))
+rem_pair t i lt n41 v =
+    let p = split_at t i (omega lt) in
+    elim p.1 [ inl two ↦ rw (p.0, two.1, n41, v) refl | inr one ↦ absurd (omega (lt, one.0)) ]
+
+pub rem_one : (t : List ℕ) (i : ℕ) → i < length t → eqb (get_or t i 256) 41 ≡ false
+    → (suc i < length t → valid_escape (get_or t i 256) (get_or t (suc i) 256) ≡ false)
+    → remnants (drop i t) ≡ pre [ get_or t i 256 ] (remnants (drop (suc i) t))
+rem_one t i lt n41 v =
+    let p = split_at t i lt in
+    elim p.1 [ inl two ↦ rw (p.0, two.1, n41, v two.0) refl | inr one ↦ rw (p.0, one.1, n41) refl ]
+
+pub rem_end : (t : List ℕ) (i : ℕ) → length t ≤ i → remnants (drop i t) ≡ ([], [])
+rem_end t i le = rw (drop_end t i le) refl
+
+-- ---- After whitespace in a URL
+
+pub ue_close : (t : List ℕ) (a j : ℕ) → skip_ws (drop a t) ≡ drop j t → get_or t j 256 ≡ 41
+    → url_end (drop a t) ≡ ([], (drop (suc j) t, false))
+ue_close t a j sk c =
+    let one : j + 1 ≡ suc j = omega in
+    rw (sk, get_or_drop t j, c, drop-drop 1 j t) (ap (λ x. ([], (drop x t, false))) one)
+
+pub ue_eof : (t : List ℕ) (a j : ℕ) → skip_ws (drop a t) ≡ drop j t → length t ≤ j
+    → url_end (drop a t) ≡ ([], ([], false))
+ue_eof t a j sk le = rw (sk, drop_end t j le) refl
+
+pub ue_bad : (t : List ℕ) (a j : ℕ) → skip_ws (drop a t) ≡ drop j t → j < length t → (get_or t j 256 ≡ 41 → ⊥)
+    → url_end (drop a t) ≡ ([], ([], true))
+ue_bad t a j sk lt n41 =
+    let a1 : eqb (get_or t j 256) 41 ≡ false = grind (n41) in
+    let a2 : eqb (length (drop j t)) 0 ≡ false = rw (length-drop j t) (grind (lt)) in
+    rw (sk, get_or_drop t j, a1, a2) refl
+
+-- ---- Digits
+
+pub digit_more : (t : List ℕ) (i v : ℕ) → i < length t → is_digit (get_or t i 256) ≡ true
+    → digits_from v (drop i t) ≡ digits_from (v * 10 + (get_or t i 256 - 48)) (drop (suc i) t)
+digit_more t i v lt d = rw (drop_step t i lt, d) refl
+
+pub digit_stop : (t : List ℕ) (i v : ℕ) → (length t ≤ i ⊎ ((i < length t) × (is_digit (get_or t i 256) ≡ false)))
+    → digits_from v (drop i t) ≡ (v, drop i t)
+digit_stop t i v (inl le) = rw (drop_end t i le) refl
+digit_stop t i v (inr h) = rw (drop_step t i h.0, h.1) refl
+
+-- ---- One token
+
+pub tk : (t : List ℕ) (from c : ℕ) → from < length t → get_or t from 256 ≡ c
+    → token (drop from t) ≡ Some (token_at c (drop (suc from) t))
+tk t from c lt hc = rw (drop_step t from lt, hc) refl
+
+
+pub t40 : (r : List ℕ) → token_at 40 r ≡ (paren_block, r)
+unfolding is_ws is_newline is_digit is_name_start is_letter
+t40 r = refl
+
+pub t41 : (r : List ℕ) → token_at 41 r ≡ (close_paren, r)
+unfolding is_ws is_newline is_digit is_name_start is_letter
+t41 r = refl
+
+pub t44 : (r : List ℕ) → token_at 44 r ≡ (comma, r)
+unfolding is_ws is_newline is_digit is_name_start is_letter
+t44 r = refl
+
+pub t58 : (r : List ℕ) → token_at 58 r ≡ (colon, r)
+unfolding is_ws is_newline is_digit is_name_start is_letter
+t58 r = refl
+
+pub t59 : (r : List ℕ) → token_at 59 r ≡ (semicolon, r)
+unfolding is_ws is_newline is_digit is_name_start is_letter
+t59 r = refl
+
+pub t91 : (r : List ℕ) → token_at 91 r ≡ (square_block, r)
+unfolding is_ws is_newline is_digit is_name_start is_letter
+t91 r = refl
+
+pub t93 : (r : List ℕ) → token_at 93 r ≡ (close_square, r)
+unfolding is_ws is_newline is_digit is_name_start is_letter
+t93 r = refl
+
+pub t123 : (r : List ℕ) → token_at 123 r ≡ (curly_block, r)
+unfolding is_ws is_newline is_digit is_name_start is_letter
+t123 r = refl
+
+pub t125 : (r : List ℕ) → token_at 125 r ≡ (close_curly, r)
+unfolding is_ws is_newline is_digit is_name_start is_letter
+t125 r = refl
+
+pub t36 : (r : List ℕ) → token_at 36 r ≡ match_or 36 suffix_match r
+unfolding is_ws is_newline is_digit is_name_start is_letter
+t36 r = refl
+
+pub t42 : (r : List ℕ) → token_at 42 r ≡ match_or 42 substring_match r
+unfolding is_ws is_newline is_digit is_name_start is_letter
+t42 r = refl
+
+pub t94 : (r : List ℕ) → token_at 94 r ≡ match_or 94 prefix_match r
+unfolding is_ws is_newline is_digit is_name_start is_letter
+t94 r = refl
+
+pub t124 : (r : List ℕ) → token_at 124 r ≡ match_or 124 dash_match r
+unfolding is_ws is_newline is_digit is_name_start is_letter
+t124 r = refl
+
+pub t126 : (r : List ℕ) → token_at 126 r ≡ match_or 126 include_match r
+unfolding is_ws is_newline is_digit is_name_start is_letter
+t126 r = refl
+
+pub t35 : (r : List ℕ) → token_at 35 r ≡ hash_token r
+unfolding is_ws is_newline is_digit is_name_start is_letter
+t35 r = refl
+
+pub t_quote : (c : ℕ) (r : List ℕ) → is_ws c ≡ false → (eqb c 34 || eqb c 39) ≡ true → token_at c r ≡ string_token c r
+t_quote c r w q = rw (w, q) refl
+
+pub t43 : (r : List ℕ) → starts_number (43 ∷ r) ≡ false → token_at 43 r ≡ (delim 43, r)
+unfolding is_ws is_newline is_digit is_name_start is_letter
+t43 r h = rw h refl
+
+pub t46 : (r : List ℕ) → starts_number (46 ∷ r) ≡ false → token_at 46 r ≡ (delim 46, r)
+unfolding is_ws is_newline is_digit is_name_start is_letter
+t46 r h = rw h refl
+
+pub t45cdc : (r : List ℕ) → starts_number (45 ∷ r) ≡ false → get_or r 0 256 ≡ 45 → get_or r 1 256 ≡ 62
+    → token_at 45 r ≡ (cdc, drop 2 r)
+unfolding is_ws is_newline is_digit is_name_start is_letter
+t45cdc r h a b = rw (h, a, b) refl
+
+pub t45d : (r : List ℕ) → starts_number (45 ∷ r) ≡ false → (eqb (get_or r 0 256) 45 && eqb (get_or r 1 256) 62) ≡ false
+    → starts_ident (45 ∷ r) ≡ false → token_at 45 r ≡ (delim 45, r)
+unfolding is_ws is_newline is_digit is_name_start is_letter
+t45d r h a b = rw (h, a, b) refl
+
+pub t47 : (r : List ℕ) → get_or r 0 256 ≡ 42
+    → token_at 47 r ≡ (comment (comment_body (drop 1 r)).0, (comment_body (drop 1 r)).1)
+unfolding is_ws is_newline is_digit is_name_start is_letter
+t47 r h = rw h refl
+
+pub t47d : (r : List ℕ) → eqb (get_or r 0 256) 42 ≡ false → token_at 47 r ≡ (delim 47, r)
+unfolding is_ws is_newline is_digit is_name_start is_letter
+t47d r h = rw h refl
+
+pub t60 : (r : List ℕ) → get_or r 0 256 ≡ 33 → get_or r 1 256 ≡ 45 → get_or r 2 256 ≡ 45
+    → token_at 60 r ≡ (cdo, drop 3 r)
+unfolding is_ws is_newline is_digit is_name_start is_letter
+t60 r a b c = rw (a, b, c) refl
+
+pub t60d : (r : List ℕ) → (eqb (get_or r 0 256) 33 && eqb (get_or r 1 256) 45 && eqb (get_or r 2 256) 45) ≡ false
+    → token_at 60 r ≡ (delim 60, r)
+unfolding is_ws is_newline is_digit is_name_start is_letter
+t60d r h = rw h refl
+
+pub t64 : (r : List ℕ) → starts_ident r ≡ true → token_at 64 r ≡ (at_keyword (name plain r).0, (name plain r).1)
+unfolding is_ws is_newline is_digit is_name_start is_letter
+t64 r h = rw h refl
+
+pub t64d : (r : List ℕ) → starts_ident r ≡ false → token_at 64 r ≡ (delim 64, r)
+unfolding is_ws is_newline is_digit is_name_start is_letter
+t64d r h = rw h refl
+
+pub t92d : (r : List ℕ) → valid_escape 92 (get_or r 0 256) ≡ false → token_at 92 r ≡ (delim 92, r)
+unfolding is_ws is_newline is_digit is_name_start is_letter
+t92d r h = rw h refl
+
+-- A byte that starts no token of its own
+pub t_rest : (c : ℕ) (r : List ℕ) → is_ws c ≡ false → eqb c 34 ≡ false → eqb c 35 ≡ false → eqb c 36 ≡ false → eqb c 39 ≡ false → eqb c 40 ≡ false → eqb c 41 ≡ false → eqb c 42 ≡ false → eqb c 43 ≡ false → eqb c 44 ≡ false → eqb c 45 ≡ false → eqb c 46 ≡ false → eqb c 47 ≡ false → eqb c 58 ≡ false → eqb c 59 ≡ false → eqb c 60 ≡ false → eqb c 64 ≡ false → eqb c 91 ≡ false → eqb c 92 ≡ false → eqb c 93 ≡ false → eqb c 94 ≡ false → eqb c 123 ≡ false → eqb c 124 ≡ false → eqb c 125 ≡ false → eqb c 126 ≡ false
+    → token_at c r ≡ cond (is_digit c) (numeric (c ∷ r)) (cond (is_name_start c) (ident_like (c ∷ r)) (delim c, r))
+t_rest c r w h34 h35 h36 h39 h40 h41 h42 h43 h44 h45 h46 h47 h58 h59 h60 h64 h91 h92 h93 h94 h123 h124 h125 h126 = rw (w, h34, h35, h36, h39, h40, h41, h42, h43, h44, h45, h46, h47, h58, h59, h60, h64, h91, h92, h93, h94, h123, h124, h125, h126) refl
+
+pub t_name : (c : ℕ) (r : List ℕ) → is_ws c ≡ false → is_digit c ≡ false → is_name_start c ≡ true
+    → token_at c r ≡ ident_like (c ∷ r)
+unfolding is_name_start is_letter
+t_name c r w d n =
+    rw (t_rest c r w (grind (n)) (grind (n)) (grind (n)) (grind (n)) (grind (n)) (grind (n)) (grind (n)) (grind (n)) (grind (n)) (grind (n)) (grind (n)) (grind (n)) (grind (n)) (grind (n)) (grind (n)) (grind (n)) (grind (n)) (grind (n)) (grind (n)) (grind (n)) (grind (n)) (grind (n)) (grind (n)) (grind (n)), d, n) refl
+
+pub t_delim : (c : ℕ) (r : List ℕ) → is_ws c ≡ false → (c ≡ 34 → ⊥) → (c ≡ 35 → ⊥) → (c ≡ 36 → ⊥) → (c ≡ 39 → ⊥) → (c ≡ 40 → ⊥) → (c ≡ 41 → ⊥) → (c ≡ 42 → ⊥) → (c ≡ 43 → ⊥) → (c ≡ 44 → ⊥) → (c ≡ 45 → ⊥) → (c ≡ 46 → ⊥) → (c ≡ 47 → ⊥) → (c ≡ 58 → ⊥) → (c ≡ 59 → ⊥) → (c ≡ 60 → ⊥) → (c ≡ 64 → ⊥) → (c ≡ 91 → ⊥) → (c ≡ 92 → ⊥) → (c ≡ 93 → ⊥) → (c ≡ 94 → ⊥) → (c ≡ 123 → ⊥) → (c ≡ 124 → ⊥) → (c ≡ 125 → ⊥) → (c ≡ 126 → ⊥)
+    → is_digit c ≡ false → is_name_start c ≡ false → token_at c r ≡ (delim c, r)
+t_delim c r w h34 h35 h36 h39 h40 h41 h42 h43 h44 h45 h46 h47 h58 h59 h60 h64 h91 h92 h93 h94 h123 h124 h125 h126 d n =
+    rw (t_rest c r w (grind (h34)) (grind (h35)) (grind (h36)) (grind (h39)) (grind (h40)) (grind (h41)) (grind (h42)) (grind (h43)) (grind (h44)) (grind (h45)) (grind (h46)) (grind (h47)) (grind (h58)) (grind (h59)) (grind (h60)) (grind (h64)) (grind (h91)) (grind (h92)) (grind (h93)) (grind (h94)) (grind (h123)) (grind (h124)) (grind (h125)) (grind (h126)), d, n) refl

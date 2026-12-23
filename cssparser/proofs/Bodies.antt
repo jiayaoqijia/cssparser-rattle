@@ -1,0 +1,251 @@
+-- Copyright 2026 The cssparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Any reader with escapes (strings and URLs): the branches of its loop keep `BodyAt`.
+from RattleGenerated.Prelude use ThisTarget
+mod Bodies ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Text.Str use IsBoundary, between, is_utf8
+from Rattle.cssparser.specs use
+    BodyAt, Esc, Escapes, after_skip, and_false, cr, esc_of, escape_value, fffd, hex, hex_ascii, hex_small, hex_value,
+    hexing, jump, more, pending, plain, pre, resume, run, skips, ws13, ws_ascii
+from Rattle.cssparser.specs.Text use between_empty, boundary_after, boundary_ascii, boundary_at, drop_end, drop_step
+from Rattle.cssparser.specs.Tokens use is_hex, is_ws
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, drop, eqb, false, inl, inr, length, ltb, true, ℕ, ◌&&◌, ◌*◌, ◌++◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌,
+    ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.List use get_or
+from native.Nat use pow-suc
+from std.List use append-nil
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+mod _ {R : Type 0} (f : Esc → List ℕ → List ℕ × R) (e : R) (E : Escapes f e) where
+
+  b_end : (m : Esc) (t : List ℕ) (i : ℕ) → length t ≤ i → f m (drop i t) ≡ (pending m, e)
+  b_end m t i le = rw (drop_end t i le) (E.0 m)
+
+  b_more : (m : Esc) (t : List ℕ) (i : ℕ) → i < length t → hexing m (get_or t i 256) ≡ true
+      → f m (drop i t) ≡ f (more m (get_or t i 256)) (drop (suc i) t)
+  b_more m t i lt h = rw (drop_step t i lt) (E.1 m (get_or t i 256) (drop (suc i) t) h)
+
+  b_skip : (m : Esc) (t : List ℕ) (i : ℕ) → i < length t → hexing m (get_or t i 256) ≡ false
+      → skips m (get_or t i 256) ≡ true → f m (drop i t) ≡ pre (pending m) (f (after_skip m (get_or t i 256)) (drop (suc i) t))
+  b_skip m t i lt h s = rw (drop_step t i lt) (E.2 m (get_or t i 256) (drop (suc i) t) h s)
+
+  b_flush : (m : Esc) (t : List ℕ) (i : ℕ) → i < length t → hexing m (get_or t i 256) ≡ false
+      → skips m (get_or t i 256) ≡ false → f m (drop i t) ≡ pre (pending m) (f plain (drop i t))
+  b_flush m t i lt h s = rw (drop_step t i lt) (E.3 m (get_or t i 256) (drop (suc i) t) h s)
+
+  pub ba_tr : (s t w0 : List ℕ) (from : ℕ) (w w' : List ℕ) (i i' start start' kind kind' k k' v v' : ℕ)
+      → w ≡ w' → i ≡ i' → start ≡ start' → kind ≡ kind' → k ≡ k' → v ≡ v'
+      → BodyAt f s t w0 from w i start kind k v → BodyAt f s t w0 from w' i' start' kind' k' v'
+  ba_tr s t w0 from w w' i i' start start' kind kind' k k' v v' ew ei es ekind ek ev n =
+      subst (λ x. BodyAt f s t w0 from w' i' start' kind' k' x) ev
+        (subst (λ x. BodyAt f s t w0 from w' i' start' kind' x v) ek
+          (subst (λ x. BodyAt f s t w0 from w' i' start' x k v) ekind
+            (subst (λ x. BodyAt f s t w0 from w' i' x kind k v) es
+              (subst (λ x. BodyAt f s t w0 from w' x start kind k v) ei
+                (subst (λ x. BodyAt f s t w0 from x i start kind k v) ew n)))))
+
+  restart : (t w : List ℕ) (i j : ℕ) (a b x : List ℕ × R) → pre (w ++ between t i i) a ≡ x → a ≡ b
+      → pre (w ++ between t j j) b ≡ x
+  restart t w i j a b x e1 e2 =
+      ap (λ l. pre (w ++ l) b) (between_empty t j) ∙ ap (pre (w ++ [])) (sym e2)
+        ∙ ap (λ l. pre (w ++ l) a) (sym (between_empty t i)) ∙ e1
+
+  move : (t w : List ℕ) (start i j : ℕ) (y : List ℕ) (a b x : List ℕ × R) → pre (w ++ between t start i) a ≡ x
+      → a ≡ pre y b → pre (((w ++ between t start i) ++ y) ++ between t j j) b ≡ x
+  move t w start i j y a b x e1 e2 = sym (jump t w start i j y a b e2) ∙ e1
+
+  move0 : (t w : List ℕ) (i j : ℕ) (y : List ℕ) (a b x : List ℕ × R) → pre (w ++ between t i i) a ≡ x
+      → a ≡ pre y b → pre ((w ++ y) ++ between t j j) b ≡ x
+  move0 t w i j y a b x e1 e2 =
+      subst (λ l. pre ((l ++ y) ++ between t j j) b ≡ x) (ap (λ l. w ++ l) (between_empty t i) ∙ append-nil w)
+        (move t w i i j y a b x e1 e2)
+
+  -- ---- The state at the start, and at the two ends
+
+  pub ba_init : (s t w0 : List ℕ) (from : ℕ) → s ≡ t → is_utf8 t ≡ true → from ≤ length t → IsBoundary t from
+      → BodyAt f s t w0 from w0 from from 0 0 0
+  ba_init s t w0 from st u le b =
+      (st, u, omega, omega, le, b, omega, inl refl, λ e. absurd omega, rw (between_empty t from, append-nil) refl)
+
+  pub ba_end : (s t w0 : List ℕ) (from : ℕ) (w : List ℕ) (i start kind k v : ℕ)
+      → BodyAt f s t w0 from w i start kind k v → length t ≤ i
+      → ((w ++ between t start i) ++ pending (esc_of kind k v) ≡ w0 ++ (f plain (drop from t)).0)
+        × (e ≡ (f plain (drop from t)).1)
+  ba_end s t w0 from w i start kind k v n le =
+      let eq : pre (w ++ between t start i) (pending (esc_of kind k v), e) ≡ pre w0 (f plain (drop from t)) =
+          ap (pre (w ++ between t start i)) (sym (b_end (esc_of kind k v) t i le)) ∙ n.9 in
+      (ap (λ p. p.0) eq, ap (λ p. p.1) eq)
+
+  -- What a flush needs before a byte that starts a character
+  pub ba_flush : (s t w0 : List ℕ) (from : ℕ) (w : List ℕ) (i start kind k v c : ℕ)
+      → BodyAt f s t w0 from w i start kind k v → i < length t → get_or t i 256 ≡ c → (c / 64 ≡ 2 → ⊥)
+      → (start ≤ i) × (i ≤ length t) × IsBoundary t start × IsBoundary t i
+  ba_flush s t w0 from w i start kind k v c n lt hc notc =
+      (n.3, n.4, n.5, boundary_at t i n.4 (λ _ two. notc (subst (λ x. x / 64 ≡ 2) hc two)))
+
+  -- ---- In an escape: a hex digit, or its end
+
+  hexing_no : (k v c : ℕ) → ((k < 6) × (is_hex c ≡ false)) ⊎ (6 ≤ k) → hexing (hex k v) c ≡ false
+  hexing_no k v c h =
+      elim h [
+        inl a ↦ rw a.1 refl
+      | inr b ↦ let l : ltb k 6 ≡ false = grind (b) in rw l (and_false (is_hex c))
+      ]
+
+  pub ba_in_escape : (s t w0 : List ℕ) (from : ℕ) (w : List ℕ) (i start kind k v : ℕ) → BodyAt f s t w0 from w i start kind k v
+      → (kind ≡ 0 → ⊥) → start ≡ i
+  ba_in_escape s t w0 from w i start kind k v n nz = elim n.7 [ inl z ↦ absurd (nz z) | inr e ↦ e ]
+
+  pub ba_hex : (s t w0 : List ℕ) (from : ℕ) (w : List ℕ) (i start kind k v c h i2 k2 v2 : ℕ)
+      → BodyAt f s t w0 from w i start kind k v → i < length t → kind ≡ 1 → k < 6 → get_or t i 256 ≡ c
+      → is_hex c ≡ true → h ≡ hex_value c → v2 ≡ v * 16 + h → k2 ≡ k + 1 → i2 ≡ i + 1
+      → BodyAt f s t w0 from w i2 i2 kind k2 v2
+  ba_hex s t w0 from w i start kind k v c h i2 k2 v2 n lt k1 k6 hc hx eh ev ek ei =
+      let es : start ≡ i = ba_in_escape s t w0 from w i start kind k v n (λ z. absurd (omega (z, k1))) in
+      let n1 = ba_tr s t w0 from w w i i start i kind 1 k k v v refl refl es k1 refl refl n in
+      let hx' : is_hex (get_or t i 256) ≡ true = rw hc hx in
+      let go : hexing (hex k v) (get_or t i 256) ≡ true = rw hx' (grind (k6)) in
+      let done : BodyAt f s t w0 from w (suc i) (suc i) 1 (suc k) (v * 16 + hex_value (get_or t i 256)) =
+          (n1.0, n1.1, omega (n1.2, n1.3), omega, omega lt,
+           boundary_after t i n1.1 lt (hex_ascii (get_or t i 256) hx'), omega, inr refl,
+           λ _. (omega ((n1.8 refl).0, k6), rw (pow-suc 16 k) (omega ((n1.8 refl).1, hex_small (get_or t i 256) hx'))),
+           restart t w i (suc i) (f (hex k v) (drop i t))
+             (f (hex (suc k) (v * 16 + hex_value (get_or t i 256))) (drop (suc i) t))
+             (pre w0 (f plain (drop from t))) n1.9 (b_more (hex k v) t i lt go)) in
+      ba_tr s t w0 from w w (suc i) i2 (suc i) i2 1 kind (suc k) k2 (v * 16 + hex_value (get_or t i 256)) v2
+        refl (omega (ei)) (omega (ei)) (sym k1) (omega (ek))
+        (ap (λ x. v * 16 + hex_value x) hc ∙ ap (λ x. v * 16 + x) (sym eh) ∙ sym ev) done
+
+  -- The escape ends at a byte that isn't one more hex digit. `w2` is the output with the escape's code point.
+  pub ba_cr : (s t w0 : List ℕ) (from : ℕ) (w w2 : List ℕ) (i start kind k v c i2 : ℕ)
+      → BodyAt f s t w0 from w i start kind k v → i < length t → kind ≡ 1 → get_or t i 256 ≡ c
+      → ((k < 6) × (is_hex c ≡ false)) ⊎ (6 ≤ k) → w2 ≡ w ++ escape_value v → c ≡ 13 → i2 ≡ i + 1
+      → BodyAt f s t w0 from w2 i2 i2 2 0 0
+  ba_cr s t w0 from w w2 i start kind k v c i2 n lt k1 hc hf ew c13 ei =
+      let es : start ≡ i = ba_in_escape s t w0 from w i start kind k v n (λ z. absurd (omega (z, k1))) in
+      let n1 = ba_tr s t w0 from w w i i start i kind 1 k k v v refl refl es k1 refl refl n in
+      let t13 : get_or t i 256 ≡ 13 = hc ∙ c13 in
+      let hf' : ((k < 6) × (is_hex (get_or t i 256) ≡ false)) ⊎ (6 ≤ k) =
+          subst (λ x. ((k < 6) × (is_hex x ≡ false)) ⊎ (6 ≤ k)) (sym hc) hf in
+      let go : hexing (hex k v) (get_or t i 256) ≡ false = hexing_no k v (get_or t i 256) hf' in
+      let sk : skips (hex k v) (get_or t i 256) ≡ true = rw t13 ws13 in
+      let step : f (hex k v) (drop i t) ≡ pre (escape_value v) (f cr (drop (suc i) t)) =
+          b_skip (hex k v) t i lt go sk
+            ∙ ap (λ x. pre (escape_value v) (f (after_skip (hex k v) x) (drop (suc i) t))) t13 in
+      let done : BodyAt f s t w0 from (w ++ escape_value v) (suc i) (suc i) 2 0 0 =
+          (n1.0, n1.1, omega (n1.2, n1.3), omega, omega lt, boundary_after t i n1.1 lt (rw t13 omega), omega, inr refl,
+           λ e. absurd omega,
+           move0 t w i (suc i) (escape_value v) (f (hex k v) (drop i t)) (f cr (drop (suc i) t))
+             (pre w0 (f plain (drop from t))) n1.9 step) in
+      ba_tr s t w0 from (w ++ escape_value v) w2 (suc i) i2 (suc i) i2 2 2 0 0 0 0
+        (sym ew) (omega (ei)) (omega (ei)) refl refl refl done
+
+  pub ba_ws : (s t w0 : List ℕ) (from : ℕ) (w w2 : List ℕ) (i start kind k v c i2 : ℕ)
+      → BodyAt f s t w0 from w i start kind k v → i < length t → kind ≡ 1 → get_or t i 256 ≡ c
+      → ((k < 6) × (is_hex c ≡ false)) ⊎ (6 ≤ k) → w2 ≡ w ++ escape_value v → (c ≡ 13 → ⊥) → is_ws c ≡ true
+      → i2 ≡ i + 1 → BodyAt f s t w0 from w2 i2 i2 0 0 0
+  ba_ws s t w0 from w w2 i start kind k v c i2 n lt k1 hc hf ew c13 ws ei =
+      let es : start ≡ i = ba_in_escape s t w0 from w i start kind k v n (λ z. absurd (omega (z, k1))) in
+      let n1 = ba_tr s t w0 from w w i i start i kind 1 k k v v refl refl es k1 refl refl n in
+      let hf' : ((k < 6) × (is_hex (get_or t i 256) ≡ false)) ⊎ (6 ≤ k) =
+          subst (λ x. ((k < 6) × (is_hex x ≡ false)) ⊎ (6 ≤ k)) (sym hc) hf in
+      let go : hexing (hex k v) (get_or t i 256) ≡ false = hexing_no k v (get_or t i 256) hf' in
+      let sk : skips (hex k v) (get_or t i 256) ≡ true = rw hc ws in
+      let not13 : eqb (get_or t i 256) 13 ≡ false = rw hc (grind (c13)) in
+      let step : f (hex k v) (drop i t) ≡ pre (escape_value v) (f plain (drop (suc i) t)) =
+          b_skip (hex k v) t i lt go sk ∙ rw not13 refl in
+      let done : BodyAt f s t w0 from (w ++ escape_value v) (suc i) (suc i) 0 0 0 =
+          (n1.0, n1.1, omega (n1.2, n1.3), omega, omega lt,
+           boundary_after t i n1.1 lt (ws_ascii (get_or t i 256) (subst (λ x. is_ws x ≡ true) (sym hc) ws)), omega, inr refl, λ e. absurd omega,
+           move0 t w i (suc i) (escape_value v) (f (hex k v) (drop i t)) (f plain (drop (suc i) t))
+             (pre w0 (f plain (drop from t))) n1.9 step) in
+      ba_tr s t w0 from (w ++ escape_value v) w2 (suc i) i2 (suc i) i2 0 0 0 0 0 0
+        (sym ew) (omega (ei)) (omega (ei)) refl refl refl done
+
+  pub ba_other : (s t w0 : List ℕ) (from : ℕ) (w w2 : List ℕ) (i start kind k v c : ℕ)
+      → BodyAt f s t w0 from w i start kind k v → i < length t → kind ≡ 1 → get_or t i 256 ≡ c
+      → ((k < 6) × (is_hex c ≡ false)) ⊎ (6 ≤ k) → w2 ≡ w ++ escape_value v → is_ws c ≡ false
+      → BodyAt f s t w0 from w2 i i 0 0 0
+  ba_other s t w0 from w w2 i start kind k v c n lt k1 hc hf ew ws =
+      let es : start ≡ i = ba_in_escape s t w0 from w i start kind k v n (λ z. absurd (omega (z, k1))) in
+      let n1 = ba_tr s t w0 from w w i i start i kind 1 k k v v refl refl es k1 refl refl n in
+      let hf' : ((k < 6) × (is_hex (get_or t i 256) ≡ false)) ⊎ (6 ≤ k) =
+          subst (λ x. ((k < 6) × (is_hex x ≡ false)) ⊎ (6 ≤ k)) (sym hc) hf in
+      let go : hexing (hex k v) (get_or t i 256) ≡ false = hexing_no k v (get_or t i 256) hf' in
+      let sk : skips (hex k v) (get_or t i 256) ≡ false = rw hc ws in
+      let done : BodyAt f s t w0 from (w ++ escape_value v) i i 0 0 0 =
+          (n1.0, n1.1, n1.2, n1.3, n1.4, n1.5, omega, inl refl, λ e. absurd omega,
+           move0 t w i i (escape_value v) (f (hex k v) (drop i t)) (f plain (drop i t))
+             (pre w0 (f plain (drop from t))) n1.9 (b_flush (hex k v) t i lt go sk)) in
+      ba_tr s t w0 from (w ++ escape_value v) w2 i i i i 0 0 0 0 0 0 (sym ew) refl refl refl refl refl done
+
+  pub ba_lf : (s t w0 : List ℕ) (from : ℕ) (w : List ℕ) (i start kind k v c i2 : ℕ)
+      → BodyAt f s t w0 from w i start kind k v → i < length t → kind ≡ 2 → get_or t i 256 ≡ c → c ≡ 10
+      → i2 ≡ i + 1 → BodyAt f s t w0 from w i2 i2 0 k v
+  ba_lf s t w0 from w i start kind k v c i2 n lt k2 hc c10 ei =
+      let es : start ≡ i = ba_in_escape s t w0 from w i start kind k v n (λ z. absurd (omega (z, k2))) in
+      let n1 = ba_tr s t w0 from w w i i start i kind 2 k k v v refl refl es k2 refl refl n in
+      let t10 : get_or t i 256 ≡ 10 = hc ∙ c10 in
+      let done : BodyAt f s t w0 from w (suc i) (suc i) 0 k v =
+          (n1.0, n1.1, omega (n1.2, n1.3), omega, omega lt, boundary_after t i n1.1 lt (rw t10 omega), omega, inr refl,
+           λ e. absurd omega,
+           restart t w i (suc i) (f cr (drop i t)) (f plain (drop (suc i) t)) (pre w0 (f plain (drop from t)))
+             n1.9 (b_skip cr t i lt refl (rw t10 refl))) in
+      ba_tr s t w0 from w w (suc i) i2 (suc i) i2 0 0 k k v v refl (omega (ei)) (omega (ei)) refl refl refl done
+
+  pub ba_not_lf : (s t w0 : List ℕ) (from : ℕ) (w : List ℕ) (i start kind k v c : ℕ)
+      → BodyAt f s t w0 from w i start kind k v → i < length t → kind ≡ 2 → get_or t i 256 ≡ c → (c ≡ 10 → ⊥)
+      → BodyAt f s t w0 from w i i 0 k v
+  ba_not_lf s t w0 from w i start kind k v c n lt k2 hc c10 =
+      let es : start ≡ i = ba_in_escape s t w0 from w i start kind k v n (λ z. absurd (omega (z, k2))) in
+      let n1 = ba_tr s t w0 from w w i i start i kind 2 k k v v refl refl es k2 refl refl n in
+      let notlf : eqb (get_or t i 256) 10 ≡ false = rw hc (grind (c10)) in
+      (n1.0, n1.1, n1.2, n1.3, n1.4, n1.5, omega, inl refl, λ e. absurd omega,
+       restart t w i i (f cr (drop i t)) (f plain (drop i t)) (pre w0 (f plain (drop from t)))
+         n1.9 (b_flush cr t i lt refl notlf))
+
+
+  -- ---- Outside an escape: a step in the text, given what the reader does there
+
+  pub ba_plain : (s t w0 : List ℕ) (from : ℕ) (w : List ℕ) (i start kind k v : ℕ)
+      → BodyAt f s t w0 from w i start kind k v → kind ≡ 0 → BodyAt f s t w0 from w i start 0 k v
+  ba_plain s t w0 from w i start kind k v n kz =
+      ba_tr s t w0 from w w i i start start kind 0 k k v v refl refl refl kz refl refl n
+
+  -- Copy what is pending, add `y`, and go on at `j` in the escape state `kind2 k2 v2`.
+  pub ba_go : (s t w0 : List ℕ) (from : ℕ) (w y : List ℕ) (i start k v j kind2 k2 v2 : ℕ)
+      → BodyAt f s t w0 from w i start 0 k v → i ≤ j → j ≤ length t → IsBoundary t j → kind2 ≤ 2
+      → (kind2 ≡ 1 → (k2 ≤ 6) × (v2 < 16 ^ k2)) → f plain (drop i t) ≡ pre y (f (esc_of kind2 k2 v2) (drop j t))
+      → BodyAt f s t w0 from ((w ++ between t start i) ++ y) j j kind2 k2 v2
+  ba_go s t w0 from w y i start k v j kind2 k2 v2 n le lj bj k2le hk step =
+      (n.0, n.1, omega (n.2, n.3, le), omega, lj, bj, k2le, inr refl, hk,
+       move t w start i j y (f plain (drop i t)) (f (esc_of kind2 k2 v2) (drop j t))
+         (pre w0 (f plain (drop from t))) n.9 step)
+
+  pub ba_run : (s t w0 : List ℕ) (from : ℕ) (w : List ℕ) (i start k v : ℕ)
+      → BodyAt f s t w0 from w i start 0 k v → i < length t
+      → f plain (drop i t) ≡ pre [ get_or t i 256 ] (f plain (drop (suc i) t)) → BodyAt f s t w0 from w (suc i) start 0 k v
+  ba_run s t w0 from w i start k v n lt step =
+      (n.0, n.1, n.2, omega (n.3), omega lt, n.5, omega, inl refl, λ e1. absurd omega,
+       sym (run t w start i (f plain (drop i t)) (f plain (drop (suc i) t)) n.3 lt step) ∙ n.9)
+
+  pub ba_resume : (s t w0 : List ℕ) (from : ℕ) (w : List ℕ) (i start k v : ℕ)
+      → BodyAt f s t w0 from w i start 0 k v → suc i < length t → IsBoundary t (suc i)
+      → f plain (drop i t) ≡ pre [ get_or t (suc i) 256 ] (f plain (drop (suc (suc i)) t))
+      → BodyAt f s t w0 from (w ++ between t start i) (suc (suc i)) (suc i) 0 k v
+  ba_resume s t w0 from w i start k v n lt b step =
+      (n.0, n.1, omega (n.2, n.3), omega, omega lt, b, omega, inl refl, λ e1. absurd omega,
+       sym (resume t w start i (f plain (drop i t)) (f plain (drop (suc (suc i)) t)) lt step) ∙ n.9)
+
+  -- The reader stops: what it gave from `i` is `y`, then `r`.
+  pub ba_stop : (s t w0 : List ℕ) (from : ℕ) (w y : List ℕ) (r : R) (i start k v : ℕ)
+      → BodyAt f s t w0 from w i start 0 k v → f plain (drop i t) ≡ (y, r)
+      → ((w ++ between t start i) ++ y ≡ w0 ++ (f plain (drop from t)).0) × (r ≡ (f plain (drop from t)).1)
+  ba_stop s t w0 from w y r i start k v n step =
+      let eq : pre (w ++ between t start i) (y, r) ≡ pre w0 (f plain (drop from t)) =
+          ap (pre (w ++ between t start i)) (sym step) ∙ n.9 in
+      (ap (λ p. p.0) eq, ap (λ p. p.1) eq)

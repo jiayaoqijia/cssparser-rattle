@@ -1,0 +1,187 @@
+-- Copyright 2026 The cssparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The string reader outside escapes: each branch keeps `BodyAt (string_body q)`, or stops.
+from RattleGenerated.Prelude use ThisTarget
+mod Strings ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Text.Str use IsBoundary, between, is_utf8
+from Rattle.cssparser.crate.proofs.Bodies use ba_go, ba_plain, ba_resume, ba_run, ba_stop, ba_tr
+from Rattle.cssparser.specs use
+    BodyAt, cr, escaped, newline_ascii, fffd, hex, hex_ascii, hex_small, hex_value, plain, pre, s_bs_end, s_bs_esc, s_bs_hex, s_bs_nl,
+    s_char, s_newline, s_nul, s_quote, string_body, string_escapes
+from Rattle.cssparser.specs.Text use boundary_after
+from Rattle.cssparser.specs.Tokens use is_hex, is_newline
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, drop, eqb, false, inl, inr, length, true, ℕ, ◌++◌, ◌+◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.List use get_or
+from std.List use append-nil
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+mod _ (q : ℕ) where
+
+  pub st_nul : (s t w0 : List ℕ) (from : ℕ) (w w1 w2 : List ℕ) (i start kind k v c i2 : ℕ)
+      → BodyAt (string_body q) s t w0 from w i start kind k v → i < length t → kind ≡ 0 → get_or t i 256 ≡ c
+      → (c ≡ q → ⊥) → is_newline c ≡ false → c ≡ 0 → w1 ≡ w ++ between t start i → w2 ≡ w1 ++ fffd → i2 ≡ i + 1
+      → BodyAt (string_body q) s t w0 from w2 i2 i2 kind k v
+  st_nul s t w0 from w w1 w2 i start kind k v c i2 n lt kz hc nq hn c0 e1 e2 ei =
+      let n0 = ba_plain (string_body q) ([], false) (string_escapes q) s t w0 from w i start kind k v n kz in
+      let t0 : get_or t i 256 ≡ 0 = hc ∙ c0 in
+      let hq : eqb (get_or t i 256) q ≡ false = rw hc (grind (nq)) in
+      let step = s_nul q t i lt hq (subst (λ x. is_newline x ≡ false) (sym hc) hn) t0 in
+      let done = ba_go (string_body q) ([], false) (string_escapes q) s t w0 from w fffd i start k v (suc i) 0 k v n0
+          omega (omega lt) (boundary_after t i n0.1 lt (rw t0 omega)) omega (λ e3. absurd omega) step in
+      ba_tr (string_body q) ([], false) (string_escapes q) s t w0 from ((w ++ between t start i) ++ fffd) w2
+        (suc i) i2 (suc i) i2 0 kind k k v v (sym (e2 ∙ ap (λ l. l ++ fffd) e1)) (omega (ei)) (omega (ei)) (sym kz)
+        refl refl done
+
+  pub st_char : (s t w0 : List ℕ) (from : ℕ) (w : List ℕ) (i start kind k v c i2 : ℕ)
+      → BodyAt (string_body q) s t w0 from w i start kind k v → i < length t → kind ≡ 0 → get_or t i 256 ≡ c
+      → (c ≡ q → ⊥) → is_newline c ≡ false → (c ≡ 92 → ⊥) → (c ≡ 0 → ⊥) → i2 ≡ i + 1
+      → BodyAt (string_body q) s t w0 from w i2 start kind k v
+  st_char s t w0 from w i start kind k v c i2 n lt kz hc nq hn n92 nz ei =
+      let n0 = ba_plain (string_body q) ([], false) (string_escapes q) s t w0 from w i start kind k v n kz in
+      let hq : eqb (get_or t i 256) q ≡ false = rw hc (grind (nq)) in
+      let h92 : eqb (get_or t i 256) 92 ≡ false = rw hc (grind (n92)) in
+      let h0 : eqb (get_or t i 256) 0 ≡ false = rw hc (grind (nz)) in
+      let step = s_char q t i lt hq (subst (λ x. is_newline x ≡ false) (sym hc) hn) h92 h0 in
+      let done = ba_run (string_body q) ([], false) (string_escapes q) s t w0 from w i start k v n0 lt step in
+      ba_tr (string_body q) ([], false) (string_escapes q) s t w0 from w w (suc i) i2 start start 0 kind k k v v
+        refl (omega (ei)) refl (sym kz) refl refl done
+
+  -- After `\` and a byte `b`, which is there
+  pub st_bs_cr : (s t w0 : List ℕ) (from : ℕ) (w w1 : List ℕ) (i start kind k v c b i2 : ℕ)
+      → BodyAt (string_body q) s t w0 from w i start kind k v → i < length t → kind ≡ 0 → get_or t i 256 ≡ c
+      → (c ≡ q → ⊥) → is_newline c ≡ false → c ≡ 92 → (i + 1 ≡ length t → ⊥) → get_or t (suc i) 256 ≡ b
+      → w1 ≡ w ++ between t start i → i2 ≡ i + 2 → is_newline b ≡ true → b ≡ 13
+      → BodyAt (string_body q) s t w0 from w1 i2 i2 2 k v
+  st_bs_cr s t w0 from w w1 i start kind k v c b i2 n lt kz hc nq hn c92 el hb e1 ei bn b13 =
+      let n0 = ba_plain (string_body q) ([], false) (string_escapes q) s t w0 from w i start kind k v n kz in
+      let t92 : get_or t i 256 ≡ 92 = hc ∙ c92 in
+      let lt2 : suc i < length t = omega (lt, el) in
+      let hq : eqb (get_or t i 256) q ≡ false = rw hc (grind (nq)) in
+      let hn' : is_newline (get_or t i 256) ≡ false = subst (λ x. is_newline x ≡ false) (sym hc) hn in
+      let t13 : get_or t (suc i) 256 ≡ 13 = hb ∙ b13 in
+      let step : string_body q plain (drop i t) ≡ pre [] (string_body q cr (drop (suc (suc i)) t)) =
+          s_bs_nl q t i lt2 hq hn' t92 (rw hb bn) ∙ rw t13 refl in
+      let done = ba_go (string_body q) ([], false) (string_escapes q) s t w0 from w [] i start k v (suc (suc i)) 2 k v n0 omega (omega lt2)
+          (boundary_after t (suc i) n0.1 lt2 (rw t13 omega)) omega (λ e3. absurd omega) step in
+      ba_tr (string_body q) ([], false) (string_escapes q) s t w0 from ((w ++ between t start i) ++ []) w1 (suc (suc i)) i2 (suc (suc i)) i2 2 2 k k v v
+        (append-nil (w ++ between t start i) ∙ sym e1) (omega (ei)) (omega (ei)) refl refl refl done
+
+  pub st_bs_lf : (s t w0 : List ℕ) (from : ℕ) (w w1 : List ℕ) (i start kind k v c b i2 : ℕ)
+      → BodyAt (string_body q) s t w0 from w i start kind k v → i < length t → kind ≡ 0 → get_or t i 256 ≡ c
+      → (c ≡ q → ⊥) → is_newline c ≡ false → c ≡ 92 → (i + 1 ≡ length t → ⊥) → get_or t (suc i) 256 ≡ b
+      → w1 ≡ w ++ between t start i → i2 ≡ i + 2 → is_newline b ≡ true → (b ≡ 13 → ⊥)
+      → BodyAt (string_body q) s t w0 from w1 i2 i2 kind k v
+  st_bs_lf s t w0 from w w1 i start kind k v c b i2 n lt kz hc nq hn c92 el hb e1 ei bn b13 =
+      let n0 = ba_plain (string_body q) ([], false) (string_escapes q) s t w0 from w i start kind k v n kz in
+      let t92 : get_or t i 256 ≡ 92 = hc ∙ c92 in
+      let lt2 : suc i < length t = omega (lt, el) in
+      let hq : eqb (get_or t i 256) q ≡ false = rw hc (grind (nq)) in
+      let hn' : is_newline (get_or t i 256) ≡ false = subst (λ x. is_newline x ≡ false) (sym hc) hn in
+      let n13 : eqb (get_or t (suc i) 256) 13 ≡ false = rw hb (grind (b13)) in
+      let step : string_body q plain (drop i t) ≡ pre [] (string_body q plain (drop (suc (suc i)) t)) =
+          s_bs_nl q t i lt2 hq hn' t92 (rw hb bn) ∙ rw n13 refl in
+      let done = ba_go (string_body q) ([], false) (string_escapes q) s t w0 from w [] i start k v (suc (suc i)) 0 k v n0 omega (omega lt2)
+          (boundary_after t (suc i) n0.1 lt2 (newline_ascii (get_or t (suc i) 256) (rw hb bn))) omega
+          (λ e3. absurd omega) step in
+      ba_tr (string_body q) ([], false) (string_escapes q) s t w0 from ((w ++ between t start i) ++ []) w1 (suc (suc i)) i2 (suc (suc i)) i2 0 kind k k v v
+        (append-nil (w ++ between t start i) ∙ sym e1) (omega (ei)) (omega (ei)) (sym kz) refl refl done
+
+  pub st_bs_hex : (s t w0 : List ℕ) (from : ℕ) (w w1 : List ℕ) (i start kind k v c b i2 : ℕ)
+      → BodyAt (string_body q) s t w0 from w i start kind k v → i < length t → kind ≡ 0 → get_or t i 256 ≡ c
+      → (c ≡ q → ⊥) → is_newline c ≡ false → c ≡ 92 → (i + 1 ≡ length t → ⊥) → get_or t (suc i) 256 ≡ b
+      → w1 ≡ w ++ between t start i → i2 ≡ i + 2 → (h : ℕ) → is_newline b ≡ false → is_hex b ≡ true
+      → h ≡ hex_value b → BodyAt (string_body q) s t w0 from w1 i2 i2 1 1 h
+  st_bs_hex s t w0 from w w1 i start kind k v c b i2 n lt kz hc nq hn c92 el hb e1 ei h bn bh eh =
+      let n0 = ba_plain (string_body q) ([], false) (string_escapes q) s t w0 from w i start kind k v n kz in
+      let t92 : get_or t i 256 ≡ 92 = hc ∙ c92 in
+      let lt2 : suc i < length t = omega (lt, el) in
+      let hq : eqb (get_or t i 256) q ≡ false = rw hc (grind (nq)) in
+      let hn' : is_newline (get_or t i 256) ≡ false = subst (λ x. is_newline x ≡ false) (sym hc) hn in
+      let bh' : is_hex (get_or t (suc i) 256) ≡ true = rw hb bh in
+      let step : string_body q plain (drop i t)
+                 ≡ pre [] (string_body q (hex 1 (hex_value (get_or t (suc i) 256))) (drop (suc (suc i)) t)) =
+          s_bs_hex q t i lt2 hq hn' t92 (rw hb bn) bh' in
+      let done = ba_go (string_body q) ([], false) (string_escapes q) s t w0 from w [] i start k v (suc (suc i)) 1 1 (hex_value (get_or t (suc i) 256)) n0 omega
+          (omega lt2) (boundary_after t (suc i) n0.1 lt2 (hex_ascii (get_or t (suc i) 256) bh')) omega
+          (λ _. (omega, hex_small (get_or t (suc i) 256) bh')) step in
+      ba_tr (string_body q) ([], false) (string_escapes q) s t w0 from ((w ++ between t start i) ++ []) w1 (suc (suc i)) i2 (suc (suc i)) i2 1 1 1 1
+        (hex_value (get_or t (suc i) 256)) h (append-nil (w ++ between t start i) ∙ sym e1) (omega (ei)) (omega (ei))
+        refl refl (ap hex_value hb ∙ sym eh) done
+
+  pub st_bs_nul : (s t w0 : List ℕ) (from : ℕ) (w w1 : List ℕ) (i start kind k v c b i2 : ℕ)
+      → BodyAt (string_body q) s t w0 from w i start kind k v → i < length t → kind ≡ 0 → get_or t i 256 ≡ c
+      → (c ≡ q → ⊥) → is_newline c ≡ false → c ≡ 92 → (i + 1 ≡ length t → ⊥) → get_or t (suc i) 256 ≡ b
+      → w1 ≡ w ++ between t start i → i2 ≡ i + 2 → (w2 : List ℕ) → is_newline b ≡ false → is_hex b ≡ false → b ≡ 0
+      → w2 ≡ w1 ++ fffd → BodyAt (string_body q) s t w0 from w2 i2 i2 kind k v
+  st_bs_nul s t w0 from w w1 i start kind k v c b i2 n lt kz hc nq hn c92 el hb e1 ei w2 bn bh b0 e2 =
+      let n0 = ba_plain (string_body q) ([], false) (string_escapes q) s t w0 from w i start kind k v n kz in
+      let t92 : get_or t i 256 ≡ 92 = hc ∙ c92 in
+      let lt2 : suc i < length t = omega (lt, el) in
+      let hq : eqb (get_or t i 256) q ≡ false = rw hc (grind (nq)) in
+      let hn' : is_newline (get_or t i 256) ≡ false = subst (λ x. is_newline x ≡ false) (sym hc) hn in
+      let t0 : get_or t (suc i) 256 ≡ 0 = hb ∙ b0 in
+      let step : string_body q plain (drop i t) ≡ pre fffd (string_body q plain (drop (suc (suc i)) t)) =
+          s_bs_esc q t i lt2 hq hn' t92 (rw hb bn) (rw hb bh)
+            ∙ ap (λ x. pre (escaped x) (string_body q plain (drop (suc (suc i)) t))) t0 in
+      let done = ba_go (string_body q) ([], false) (string_escapes q) s t w0 from w fffd i start k v (suc (suc i)) 0 k v n0 omega (omega lt2)
+          (boundary_after t (suc i) n0.1 lt2 (rw t0 omega)) omega (λ e3. absurd omega) step in
+      ba_tr (string_body q) ([], false) (string_escapes q) s t w0 from ((w ++ between t start i) ++ fffd) w2 (suc (suc i)) i2 (suc (suc i)) i2 0 kind k k v v
+        (sym (e2 ∙ ap (λ l. l ++ fffd) e1)) (omega (ei)) (omega (ei)) (sym kz) refl refl done
+
+  pub st_bs_other : (s t w0 : List ℕ) (from : ℕ) (w w1 : List ℕ) (i start kind k v c b i2 : ℕ)
+      → BodyAt (string_body q) s t w0 from w i start kind k v → i < length t → kind ≡ 0 → get_or t i 256 ≡ c
+      → (c ≡ q → ⊥) → is_newline c ≡ false → c ≡ 92 → (i + 1 ≡ length t → ⊥) → get_or t (suc i) 256 ≡ b
+      → w1 ≡ w ++ between t start i → i2 ≡ i + 2 → (start2 : ℕ) → is_newline b ≡ false → is_hex b ≡ false
+      → (b ≡ 0 → ⊥) → start2 ≡ i + 1 → BodyAt (string_body q) s t w0 from w1 i2 start2 kind k v
+  st_bs_other s t w0 from w w1 i start kind k v c b i2 n lt kz hc nq hn c92 el hb e1 ei start2 bn bh b0 es =
+      let n0 = ba_plain (string_body q) ([], false) (string_escapes q) s t w0 from w i start kind k v n kz in
+      let t92 : get_or t i 256 ≡ 92 = hc ∙ c92 in
+      let lt2 : suc i < length t = omega (lt, el) in
+      let hq : eqb (get_or t i 256) q ≡ false = rw hc (grind (nq)) in
+      let hn' : is_newline (get_or t i 256) ≡ false = subst (λ x. is_newline x ≡ false) (sym hc) hn in
+      let nz : eqb (get_or t (suc i) 256) 0 ≡ false = rw hb (grind (b0)) in
+      let step : string_body q plain (drop i t)
+                 ≡ pre [ get_or t (suc i) 256 ] (string_body q plain (drop (suc (suc i)) t)) =
+          s_bs_esc q t i lt2 hq hn' t92 (rw hb bn) (rw hb bh) ∙ rw nz refl in
+      let done = ba_resume (string_body q) ([], false) (string_escapes q) s t w0 from w i start k v n0 lt2 (boundary_after t i n0.1 lt (rw t92 omega)) step in
+      ba_tr (string_body q) ([], false) (string_escapes q) s t w0 from (w ++ between t start i) w1 (suc (suc i)) i2 (suc i) start2 0 kind k k v v
+        (sym e1) (omega (ei)) (omega (es)) (sym kz) refl refl done
+
+  pub st_quote : (s t w0 : List ℕ) (from : ℕ) (w : List ℕ) (i start kind k v c : ℕ)
+      → BodyAt (string_body q) s t w0 from w i start kind k v → i < length t → kind ≡ 0 → get_or t i 256 ≡ c → c ≡ q
+      → (w ++ between t start i ≡ w0 ++ (string_body q plain (drop from t)).0)
+        × ((drop (suc i) t, false) ≡ (string_body q plain (drop from t)).1)
+  st_quote s t w0 from w i start kind k v c n lt kz hc cq =
+      let n0 = ba_plain (string_body q) ([], false) (string_escapes q) s t w0 from w i start kind k v n kz in
+      let hq : eqb (get_or t i 256) q ≡ true = rw (hc, cq) (grind) in
+      let st = ba_stop (string_body q) ([], false) (string_escapes q) s t w0 from w [] (drop (suc i) t, false) i start
+          k v n0 (s_quote q t i lt hq) in
+      (sym (append-nil (w ++ between t start i)) ∙ st.0, st.1)
+
+  pub st_newline : (s t w0 : List ℕ) (from : ℕ) (w : List ℕ) (i start kind k v c : ℕ)
+      → BodyAt (string_body q) s t w0 from w i start kind k v → i < length t → kind ≡ 0 → get_or t i 256 ≡ c
+      → (c ≡ q → ⊥) → is_newline c ≡ true
+      → (w ++ between t start i ≡ w0 ++ (string_body q plain (drop from t)).0)
+        × ((drop i t, true) ≡ (string_body q plain (drop from t)).1)
+  st_newline s t w0 from w i start kind k v c n lt kz hc nq hn =
+      let n0 = ba_plain (string_body q) ([], false) (string_escapes q) s t w0 from w i start kind k v n kz in
+      let hq : eqb (get_or t i 256) q ≡ false = rw hc (grind (nq)) in
+      let st = ba_stop (string_body q) ([], false) (string_escapes q) s t w0 from w [] (drop i t, true) i start
+          k v n0 (s_newline q t i lt hq (subst (λ x. is_newline x ≡ true) (sym hc) hn)) in
+      (sym (append-nil (w ++ between t start i)) ∙ st.0, st.1)
+
+  pub st_bs_end : (s t w0 : List ℕ) (from : ℕ) (w : List ℕ) (i start kind k v c : ℕ)
+      → BodyAt (string_body q) s t w0 from w i start kind k v → i < length t → kind ≡ 0 → get_or t i 256 ≡ c
+      → (c ≡ q → ⊥) → is_newline c ≡ false → c ≡ 92 → i + 1 ≡ length t
+      → (w ++ between t start i ≡ w0 ++ (string_body q plain (drop from t)).0)
+        × ((drop (suc i) t, false) ≡ (string_body q plain (drop from t)).1)
+  st_bs_end s t w0 from w i start kind k v c n lt kz hc nq hn c92 el =
+      let n0 = ba_plain (string_body q) ([], false) (string_escapes q) s t w0 from w i start kind k v n kz in
+      let hq : eqb (get_or t i 256) q ≡ false = rw hc (grind (nq)) in
+      let st = ba_stop (string_body q) ([], false) (string_escapes q) s t w0 from w [] (drop (suc i) t, false) i start
+          k v n0 (s_bs_end q t i lt (omega (el)) hq (subst (λ x. is_newline x ≡ false) (sym hc) hn) (hc ∙ c92)) in
+      (sym (append-nil (w ++ between t start i)) ∙ st.0, st.1)

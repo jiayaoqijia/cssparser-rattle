@@ -1,0 +1,149 @@
+-- Copyright 2026 The cssparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The URL reader outside escapes: each branch keeps `BodyAt url_body`, or stops.
+from RattleGenerated.Prelude use ThisTarget
+mod Urls ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Text.Str use IsBoundary, between, is_utf8
+from Rattle.cssparser.crate.proofs.Bodies use ba_go, ba_plain, ba_resume, ba_run, ba_stop, ba_tr
+from Rattle.cssparser.specs use
+    BodyAt, escaped, fffd, hex, hex_ascii, hex_small, hex_value, newline_ascii, np0, np92, plain, pre, u_bad,
+    u_bs_end, u_bs_esc, u_bs_hex, u_bs_nl, u_char, u_close, u_nul, u_ws, url_body, url_end, url_escapes, ws0, ws92
+from Rattle.cssparser.specs.Text use boundary_after
+from Rattle.cssparser.specs.Tokens use is_hex, is_newline, is_ws, non_printable
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, drop, eqb, false, inl, inr, length, true, ℕ, ◌++◌, ◌+◌, ◌<◌, ◌^◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌, ◌||◌
+from native.List use get_or
+from std.List use append-nil
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+pub ur_close : (s t w0 : List ℕ) (from : ℕ) (w : List ℕ) (i start kind k v c : ℕ)
+    → BodyAt url_body s t w0 from w i start kind k v → i < length t → kind ≡ 0 → get_or t i 256 ≡ c → c ≡ 41
+    → ((w ++ between t start i) ++ [] ≡ w0 ++ (url_body plain (drop from t)).0) × ((drop (suc i) t, false) ≡ (url_body plain (drop from t)).1)
+ur_close s t w0 from w i start kind k v c n lt kz hc c41 =
+    let n0 = ba_plain url_body ([], false) url_escapes s t w0 from w i start kind k v n kz in
+    ba_stop url_body ([], false) url_escapes s t w0 from w [] (drop (suc i) t, false) i start k v n0 (u_close t i lt (hc ∙ c41))
+
+-- Whitespace ends the value: what follows it is in `ue`.
+pub ur_ws : (s t w0 : List ℕ) (from : ℕ) (w : List ℕ) (i start kind k v c : ℕ)
+    → BodyAt url_body s t w0 from w i start kind k v → i < length t → kind ≡ 0 → get_or t i 256 ≡ c → (c ≡ 41 → ⊥) → is_ws c ≡ true → (y : List ℕ) (r : List ℕ × Bool)
+    → url_end (drop (suc i) t) ≡ (y, r)
+    → ((w ++ between t start i) ++ y ≡ w0 ++ (url_body plain (drop from t)).0) × (r ≡ (url_body plain (drop from t)).1)
+ur_ws s t w0 from w i start kind k v c n lt kz hc n41 ws y r ue =
+    let n0 = ba_plain url_body ([], false) url_escapes s t w0 from w i start kind k v n kz in
+    let h41 : eqb (get_or t i 256) 41 ≡ false = rw hc (grind (n41)) in
+    ba_stop url_body ([], false) url_escapes s t w0 from w y r i start k v n0 (u_ws t i lt h41 (subst (λ x. is_ws x ≡ true) (sym hc) ws) ∙ ue)
+
+pub ur_bad : (s t w0 : List ℕ) (from : ℕ) (w : List ℕ) (i start kind k v c : ℕ)
+    → BodyAt url_body s t w0 from w i start kind k v → i < length t → kind ≡ 0 → get_or t i 256 ≡ c → (c ≡ 41 → ⊥) → is_ws c ≡ false
+    → (eqb c 34 || eqb c 39 || eqb c 40 || non_printable c) ≡ true
+    → ((w ++ between t start i) ++ [] ≡ w0 ++ (url_body plain (drop from t)).0) × (([], true) ≡ (url_body plain (drop from t)).1)
+ur_bad s t w0 from w i start kind k v c n lt kz hc n41 ws bd =
+    let n0 = ba_plain url_body ([], false) url_escapes s t w0 from w i start kind k v n kz in
+    let h41 : eqb (get_or t i 256) 41 ≡ false = rw hc (grind (n41)) in
+    ba_stop url_body ([], false) url_escapes s t w0 from w [] ([], true) i start k v n0 (u_bad t i lt h41 (subst (λ x. is_ws x ≡ false) (sym hc) ws)
+      (subst (λ x. (eqb x 34 || eqb x 39 || eqb x 40 || non_printable x) ≡ true) (sym hc) bd))
+
+pub ur_bs_nl : (s t w0 : List ℕ) (from : ℕ) (w : List ℕ) (i start kind k v c : ℕ)
+    → BodyAt url_body s t w0 from w i start kind k v → i < length t → kind ≡ 0 → get_or t i 256 ≡ c → c ≡ 92 → (i + 1 ≡ length t → ⊥) → (b : ℕ)
+    → get_or t (suc i) 256 ≡ b → is_newline b ≡ true
+    → ((w ++ between t start i) ++ [] ≡ w0 ++ (url_body plain (drop from t)).0) × (([], true) ≡ (url_body plain (drop from t)).1)
+ur_bs_nl s t w0 from w i start kind k v c n lt kz hc c92 el b hb bn =
+    let n0 = ba_plain url_body ([], false) url_escapes s t w0 from w i start kind k v n kz in
+    let lt2 : suc i < length t = omega (lt, el) in
+    ba_stop url_body ([], false) url_escapes s t w0 from w [] ([], true) i start k v n0 (u_bs_nl t i lt2 (hc ∙ c92) ws92 np92 (rw hb bn))
+
+pub ur_bs_hex : (s t w0 : List ℕ) (from : ℕ) (w w1 : List ℕ) (i start kind k v c b i2 : ℕ)
+      → BodyAt url_body s t w0 from w i start kind k v → i < length t → kind ≡ 0 → get_or t i 256 ≡ c
+      → c ≡ 92 → (i + 1 ≡ length t → ⊥) → get_or t (suc i) 256 ≡ b
+      → w1 ≡ w ++ between t start i → i2 ≡ i + 2 → (h : ℕ) → is_newline b ≡ false → is_hex b ≡ true
+    → h ≡ hex_value b → BodyAt url_body s t w0 from w1 i2 i2 1 1 h
+ur_bs_hex s t w0 from w w1 i start kind k v c b i2 n lt kz hc c92 el hb e1 ei h bn bh eh =
+    let n0 = ba_plain url_body ([], false) url_escapes s t w0 from w i start kind k v n kz in
+    let t92 : get_or t i 256 ≡ 92 = hc ∙ c92 in
+    let lt2 : suc i < length t = omega (lt, el) in
+    let bh' : is_hex (get_or t (suc i) 256) ≡ true = rw hb bh in
+    let step : url_body plain (drop i t)
+               ≡ pre [] (url_body (hex 1 (hex_value (get_or t (suc i) 256))) (drop (suc (suc i)) t)) =
+        u_bs_hex t i lt2 t92 ws92 np92 (rw hb bn) bh' in
+    let done = ba_go url_body ([], false) url_escapes s t w0 from w [] i start k v (suc (suc i)) 1 1 (hex_value (get_or t (suc i) 256)) n0 omega
+        (omega lt2) (boundary_after t (suc i) n0.1 lt2 (hex_ascii (get_or t (suc i) 256) bh')) omega
+        (λ _. (omega, hex_small (get_or t (suc i) 256) bh')) step in
+    ba_tr url_body ([], false) url_escapes s t w0 from ((w ++ between t start i) ++ []) w1 (suc (suc i)) i2 (suc (suc i)) i2 1 1 1 1
+      (hex_value (get_or t (suc i) 256)) h (append-nil (w ++ between t start i) ∙ sym e1) (omega (ei)) (omega (ei))
+      refl refl (ap hex_value hb ∙ sym eh) done
+
+pub ur_bs_nul : (s t w0 : List ℕ) (from : ℕ) (w w1 : List ℕ) (i start kind k v c b i2 : ℕ)
+      → BodyAt url_body s t w0 from w i start kind k v → i < length t → kind ≡ 0 → get_or t i 256 ≡ c
+      → c ≡ 92 → (i + 1 ≡ length t → ⊥) → get_or t (suc i) 256 ≡ b
+      → w1 ≡ w ++ between t start i → i2 ≡ i + 2 → (w2 : List ℕ) → is_newline b ≡ false → is_hex b ≡ false → b ≡ 0
+    → w2 ≡ w1 ++ fffd → BodyAt url_body s t w0 from w2 i2 i2 kind k v
+ur_bs_nul s t w0 from w w1 i start kind k v c b i2 n lt kz hc c92 el hb e1 ei w2 bn bh b0 e2 =
+    let n0 = ba_plain url_body ([], false) url_escapes s t w0 from w i start kind k v n kz in
+    let t92 : get_or t i 256 ≡ 92 = hc ∙ c92 in
+    let lt2 : suc i < length t = omega (lt, el) in
+    let t0 : get_or t (suc i) 256 ≡ 0 = hb ∙ b0 in
+    let step : url_body plain (drop i t) ≡ pre fffd (url_body plain (drop (suc (suc i)) t)) =
+        u_bs_esc t i lt2 t92 ws92 np92 (rw hb bn) (rw hb bh)
+          ∙ ap (λ x. pre (escaped x) (url_body plain (drop (suc (suc i)) t))) t0 in
+    let done = ba_go url_body ([], false) url_escapes s t w0 from w fffd i start k v (suc (suc i)) 0 k v n0 omega (omega lt2)
+        (boundary_after t (suc i) n0.1 lt2 (rw t0 omega)) omega (λ e3. absurd omega) step in
+    ba_tr url_body ([], false) url_escapes s t w0 from ((w ++ between t start i) ++ fffd) w2 (suc (suc i)) i2 (suc (suc i)) i2 0 kind k k v v
+      (sym (e2 ∙ ap (λ l. l ++ fffd) e1)) (omega (ei)) (omega (ei)) (sym kz) refl refl done
+
+pub ur_bs_other : (s t w0 : List ℕ) (from : ℕ) (w w1 : List ℕ) (i start kind k v c b i2 : ℕ)
+      → BodyAt url_body s t w0 from w i start kind k v → i < length t → kind ≡ 0 → get_or t i 256 ≡ c
+      → c ≡ 92 → (i + 1 ≡ length t → ⊥) → get_or t (suc i) 256 ≡ b
+      → w1 ≡ w ++ between t start i → i2 ≡ i + 2 → (start2 : ℕ) → is_newline b ≡ false → is_hex b ≡ false
+    → (b ≡ 0 → ⊥) → start2 ≡ i + 1 → BodyAt url_body s t w0 from w1 i2 start2 kind k v
+ur_bs_other s t w0 from w w1 i start kind k v c b i2 n lt kz hc c92 el hb e1 ei start2 bn bh b0 es =
+    let n0 = ba_plain url_body ([], false) url_escapes s t w0 from w i start kind k v n kz in
+    let t92 : get_or t i 256 ≡ 92 = hc ∙ c92 in
+    let lt2 : suc i < length t = omega (lt, el) in
+    let nz : eqb (get_or t (suc i) 256) 0 ≡ false = rw hb (grind (b0)) in
+    let step : url_body plain (drop i t)
+               ≡ pre [ get_or t (suc i) 256 ] (url_body plain (drop (suc (suc i)) t)) =
+        u_bs_esc t i lt2 t92 ws92 np92 (rw hb bn) (rw hb bh) ∙ rw nz refl in
+    let done = ba_resume url_body ([], false) url_escapes s t w0 from w i start k v n0 lt2 (boundary_after t i n0.1 lt (rw t92 omega)) step in
+    ba_tr url_body ([], false) url_escapes s t w0 from (w ++ between t start i) w1 (suc (suc i)) i2 (suc i) start2 0 kind k k v v
+      (sym e1) (omega (ei)) (omega (es)) (sym kz) refl refl done
+
+pub ur_bs_end : (s t w0 : List ℕ) (from : ℕ) (w w1 w2 : List ℕ) (i start kind k v c i2 : ℕ)
+    → BodyAt url_body s t w0 from w i start kind k v → i < length t → kind ≡ 0 → get_or t i 256 ≡ c → c ≡ 92
+    → i + 1 ≡ length t → w1 ≡ w ++ between t start i → w2 ≡ w1 ++ fffd → i2 ≡ i + 1
+    → BodyAt url_body s t w0 from w2 i2 i2 kind k v
+ur_bs_end s t w0 from w w1 w2 i start kind k v c i2 n lt kz hc c92 el e1 e2 ei =
+    let n0 = ba_plain url_body ([], false) url_escapes s t w0 from w i start kind k v n kz in
+    let t92 : get_or t i 256 ≡ 92 = hc ∙ c92 in
+    let done = ba_go url_body ([], false) url_escapes s t w0 from w fffd i start k v (suc i) 0 k v n0 omega (omega lt)
+        (boundary_after t i n0.1 lt (rw t92 omega)) omega (λ e3. absurd omega)
+        (u_bs_end t i lt (omega (el)) t92 ws92 np92) in
+    ba_tr url_body ([], false) url_escapes s t w0 from ((w ++ between t start i) ++ fffd) w2 (suc i) i2 (suc i) i2 0 kind k k v v
+      (sym (e2 ∙ ap (λ l. l ++ fffd) e1)) (omega (ei)) (omega (ei)) (sym kz) refl refl done
+
+pub ur_nul : (s t w0 : List ℕ) (from : ℕ) (w w1 w2 : List ℕ) (i start kind k v c i2 : ℕ)
+    → BodyAt url_body s t w0 from w i start kind k v → i < length t → kind ≡ 0 → get_or t i 256 ≡ c → c ≡ 0
+    → w1 ≡ w ++ between t start i → w2 ≡ w1 ++ fffd → i2 ≡ i + 1 → BodyAt url_body s t w0 from w2 i2 i2 kind k v
+ur_nul s t w0 from w w1 w2 i start kind k v c i2 n lt kz hc c0 e1 e2 ei =
+    let n0 = ba_plain url_body ([], false) url_escapes s t w0 from w i start kind k v n kz in
+    let t0 : get_or t i 256 ≡ 0 = hc ∙ c0 in
+    let done = ba_go url_body ([], false) url_escapes s t w0 from w fffd i start k v (suc i) 0 k v n0 omega (omega lt)
+        (boundary_after t i n0.1 lt (rw t0 omega)) omega (λ e3. absurd omega) (u_nul t i lt t0 ws0 np0) in
+    ba_tr url_body ([], false) url_escapes s t w0 from ((w ++ between t start i) ++ fffd) w2 (suc i) i2 (suc i) i2 0 kind k k v v
+      (sym (e2 ∙ ap (λ l. l ++ fffd) e1)) (omega (ei)) (omega (ei)) (sym kz) refl refl done
+
+pub ur_char : (s t w0 : List ℕ) (from : ℕ) (w : List ℕ) (i start kind k v c i2 : ℕ)
+    → BodyAt url_body s t w0 from w i start kind k v → i < length t → kind ≡ 0 → get_or t i 256 ≡ c
+    → (c ≡ 41 → ⊥) → is_ws c ≡ false → (eqb c 34 || eqb c 39 || eqb c 40 || non_printable c) ≡ false
+    → (c ≡ 92 → ⊥) → (c ≡ 0 → ⊥) → i2 ≡ i + 1 → BodyAt url_body s t w0 from w i2 start kind k v
+ur_char s t w0 from w i start kind k v c i2 n lt kz hc n41 ws bd n92 nz ei =
+    let n0 = ba_plain url_body ([], false) url_escapes s t w0 from w i start kind k v n kz in
+    let h41 : eqb (get_or t i 256) 41 ≡ false = rw hc (grind (n41)) in
+    let h92 : eqb (get_or t i 256) 92 ≡ false = rw hc (grind (n92)) in
+    let h0 : eqb (get_or t i 256) 0 ≡ false = rw hc (grind (nz)) in
+    let step = u_char t i lt h41 (subst (λ x. is_ws x ≡ false) (sym hc) ws)
+        (subst (λ x. (eqb x 34 || eqb x 39 || eqb x 40 || non_printable x) ≡ false) (sym hc) bd) h92 h0 in
+    let done = ba_run url_body ([], false) url_escapes s t w0 from w i start k v n0 lt step in
+    ba_tr url_body ([], false) url_escapes s t w0 from w w (suc i) i2 start start 0 kind k k v v refl (omega (ei)) refl (sym kz) refl refl done

@@ -1,0 +1,109 @@
+-- Copyright 2026 The cssparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What each loop keeps, and why it ends.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Text.Str use IsBoundary, between, is_utf8
+from Rattle.cssparser.crate.given use parser-block_end-given, parser-skip_from-given, tokenizer-read_comment-given, tokenizer-read_name-given, serializer-write_from-given, serializer-push_decimal-size-type, tokenizer-read_digits-given, tokenizer-tokenize-given, tokenizer-read_remnants-given, tokenizer-read_string-given, tokenizer-read_url-given,
+    tokenizer-read_ws-given, tokenizer-skip_ws-given
+from Rattle.cssparser.specs use each, write_byte, Chain, kinds, lex, spans, tokens, cap, digits_from, BodyAt, NameAt, remnants, skip_ws, string_body, url_body, comment_body, esc_of, name, plain, pre, ws_run
+from RattleGenerated.Prelude use cond, eqb, true, ◌++◌, ◌*◌, ◌^◌, ◌⊎◌
+from native.List use drop, length
+from std.Path use ◌≡◌
+
+abbrev pub tokenizer-read_ws {𝓁} : tokenizer-read_ws-given {𝓁, _}
+tokenizer-read_ws = record {
+  loop-i = λ now. (now.s.now ≡ now.text.now) × (is_utf8 now.text.now ≡ true) × (now.args.from ≤ now.i)
+    × (now.i ≤ length now.text.now) × IsBoundary now.text.now now.i
+    × (ws_run (drop now.args.from now.text.now)
+       ≡ pre (between now.text.now now.args.from now.i) (ws_run (drop now.i now.text.now)));
+  loop-i-measure = λ now. length now.s - now.i;
+}
+
+abbrev pub tokenizer-read_comment {𝓁} : tokenizer-read_comment-given {𝓁, _}
+tokenizer-read_comment = record {
+  loop-i = λ now. (now.s.now ≡ now.text.now) × (is_utf8 now.text.now ≡ true) × (now.args.from ≤ now.i)
+    × (now.i ≤ length now.text.now)
+    × (comment_body (drop now.args.from now.text.now)
+       ≡ pre (between now.text.now now.args.from now.i) (comment_body (drop now.i now.text.now)));
+  loop-i-measure = λ now. length now.s - now.i;
+}
+
+abbrev pub tokenizer-read_name {𝓁} : tokenizer-read_name-given {𝓁, _}
+tokenizer-read_name = record {
+  scan = λ now. NameAt now.s.now now.text.now now.args.out.old now.args.from now.out.old now.i now.start now.kind
+    now.k now.v;
+  scan-measure = λ now. 2 * (length now.s - now.i) + cond (eqb now.kind 0) 0 1;
+}
+
+abbrev pub tokenizer-read_string {𝓁} : tokenizer-read_string-given {𝓁, _}
+tokenizer-read_string = record {
+  scan = λ now. BodyAt (string_body now.args.q) now.s.now now.text.now now.args.out.old now.args.from now.out.old now.i
+    now.start now.kind now.k now.v;
+  scan-measure = λ now. 2 * (length now.s - now.i) + cond (eqb now.kind 0) 0 1;
+}
+
+abbrev pub tokenizer-read_url {𝓁} : tokenizer-read_url-given {𝓁, _}
+tokenizer-read_url = record {
+  scan = λ now. BodyAt url_body now.s.now now.text.now now.args.out.old now.args.from now.out.old now.i now.start
+    now.kind now.k now.v;
+  scan-measure = λ now. 2 * (length now.s - now.i) + cond (eqb now.kind 0) 0 1;
+}
+
+abbrev pub tokenizer-skip_ws {𝓁} : tokenizer-skip_ws-given {𝓁, _}
+tokenizer-skip_ws = record {
+  loop-i = λ now. (now.args.from ≤ now.i) × (now.i ≤ length now.s.now)
+    × (skip_ws (drop now.args.from now.s.now) ≡ skip_ws (drop now.i now.s.now));
+  loop-i-measure = λ now. length now.s - now.i;
+}
+
+abbrev pub tokenizer-read_remnants {𝓁} : tokenizer-read_remnants-given {𝓁, _}
+tokenizer-read_remnants = record {
+  loop-i = λ now. (now.s.now ≡ now.text.now) × (is_utf8 now.text.now ≡ true) × (now.args.from ≤ now.i)
+    × (now.i ≤ length now.text.now)
+    × (remnants (drop now.args.from now.text.now)
+       ≡ pre (between now.text.now now.args.from now.i) (remnants (drop now.i now.text.now)));
+  loop-i-measure = λ now. length now.s - now.i;
+}
+
+abbrev pub tokenizer-read_digits {𝓁} : tokenizer-read_digits-given {𝓁, _}
+tokenizer-read_digits = record {
+  loop-i = λ now. (x : ℕ) × (digits_from 0 (drop now.args.from now.text.now) ≡ digits_from x (drop now.i now.text.now))
+    × (now.v ≡ cap x) × (now.v ≤ 2147483648) × (now.s.now ≡ now.text.now) × (is_utf8 now.text.now ≡ true)
+    × (now.args.from ≤ now.i) × (now.i ≤ length now.text.now) × IsBoundary now.text.now now.i;
+  loop-i-measure = λ now. length now.s - now.i;
+}
+
+abbrev pub tokenizer-tokenize {𝓁} : tokenizer-tokenize-given {𝓁, _}
+tokenizer-tokenize = record {
+  loop-pos = λ now. (kinds now.out ++ lex (length now.text.now - now.pos) (drop now.pos now.text.now) ≡ tokens now.text.now)
+    × Chain now.text.now 0 (spans now.out) now.pos × (now.pos ≤ length now.text.now) × IsBoundary now.text.now now.pos;
+  loop-pos-measure = λ now. length now.text.now - now.pos;
+}
+
+abbrev pub serializer-write_from {𝓁} : serializer-write_from-given {𝓁, _}
+serializer-write_from = record {
+  scan = λ now. (now.s.now ≡ now.v.now) × (is_utf8 now.v.now ≡ true) × (now.args.from ≤ now.start)
+    × (now.start ≤ now.i) × (now.i ≤ length now.v.now) × IsBoundary now.v.now now.start
+    × (now.out.old ++ between now.v.now now.start now.i
+       ≡ now.args.out.old ++ each (write_byte now.args.mode) (between now.v.now now.args.from now.i));
+  scan-measure = λ now. length now.s - now.i;
+}
+
+abbrev pub serializer-push_decimal-size {𝓁} : serializer-push_decimal-size-type {𝓁}
+serializer-push_decimal-size = λ n out. n
+
+abbrev pub parser-skip_from {𝓁} : parser-skip_from-given {𝓁, _}
+parser-skip_from = record {
+  loop-i = λ now. now.args.from ≤ now.i;
+  loop-i-measure = λ now. length now.tokens - now.i;
+}
+
+abbrev pub parser-block_end {𝓁} : parser-block_end-given {𝓁, _}
+parser-block_end = record {
+  loop-i = λ now. now.args.from ≤ now.i;
+  loop-i-measure = λ now. length now.tokens - now.i;
+}

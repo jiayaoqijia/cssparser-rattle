@@ -1,0 +1,25 @@
+-- Copyright 2026 The cssparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Bodies
+pub mod Names
+pub mod Strings
+pub mod Urls
+pub mod Tokens
+pub mod Serial
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from native.List use elements, lengths
+from std.List use append-nil, append_assoc
+
+pub from Rattle.cssparser.crate.proofs.Tokens use *
+pub from Rattle.cssparser.crate.proofs.Names use *
+pub from Rattle.cssparser.crate.proofs.Bodies use *
+pub from Rattle.cssparser.crate.proofs.Strings use *
+pub from Rattle.cssparser.crate.proofs.Urls use *
+pub from Rattle.cssparser.crate.proofs.Serial use *
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc, elements, lengths)

@@ -1,0 +1,25 @@
+-- Copyright 2026 The cssparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.example.crate.needs use css_string-returns-goal
+from Rattle.cssparser.specs.Lemmas use fix_nul, one_token, string_round_trip, text_bytes
+from Rattle.cssparser.specs.Write use write_string
+from Rattle.cssparser.specs.Tokens use quoted, token
+from RattleGenerated.Prelude use [], ◌++◌, ◌≡◌
+from std.List use append-nil
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic = (auto)
+
+pub css_string-returns {𝓁} : css_string-returns-goal {𝓁}
+css_string-returns known =
+    let v = known.args.value.now in
+    let written : known.borrow-serialize_string.new ≡ write_string v ++ [] =
+        known.serialize_string.ensures.value ∙ ap (λ o. o ++ write_string v) known.new-out.ensures.value
+          ∙ sym (append-nil (write_string v)) in
+    one_token known.borrow-serialize_string.new (quoted (fix_nul v))
+      (ap token written ∙ string_round_trip v [] (text_bytes v known.as_bytes-bytes.ensures.is_utf8))

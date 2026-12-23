@@ -1,0 +1,214 @@
+-- Copyright 2026 The cssparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Writing tokens back as CSS (CSSOM, "serialize an identifier" and "serialize a string"), byte by byte. Each byte of
+-- a value is written as itself or as an escape.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Text.Utf8 use encode
+from RattleIntegers.Integer use ltb_ℤ, magnitude
+from Rattle.cssparser.specs.Tokens use
+    Tok, at, at_keyword, bad_string, bad_url, cdc, cdo, close_curly, close_paren, close_square, colon, comma, comment,
+    curly_block, dash_match, delim, dimension, fffd, function, hash, id_hash, ident, include_match, is_digit,
+    is_letter, number, paren_block, percentage, prefix_match, quoted, semicolon, square_block, substring_match,
+    suffix_match, url, white_space
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, pos, true, ℕ, ℤ, ◌&&◌, ◌++◌, ◌+◌,
+    ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from std.List use append-nil, append_assoc
+from native.List use get_or, take_of_length-le
+from Rattle.core.specs.Text.Str use between
+from Rattle.cssparser.specs.Text use between_empty, between_step
+from std.Path use ap, refl, sym, ◌∙◌
+
+-- Every byte of a value, each written by `f`
+abbrev pub each : (ℕ → List ℕ) → List ℕ → List ℕ
+each f [] = []
+each f (b ∷ r) = f b ++ each f r
+
+abbrev pub hex_digit : ℕ → ℕ
+hex_digit d = cond (ltb d 10) (48 + d) (87 + d)
+
+-- `\`, the byte in lowercase hex, and a space that ends the escape
+abbrev pub hex_esc : ℕ → List ℕ
+hex_esc b = cond (ltb 15 b) (92 ∷ hex_digit (b / 16) ∷ hex_digit (b % 16) ∷ [ 32 ]) (92 ∷ hex_digit b ∷ [ 32 ])
+
+abbrev pub char_esc : ℕ → List ℕ
+char_esc b = 92 ∷ [ b ]
+
+abbrev pub is_control : ℕ → Bool
+is_control b = (leb 1 b && leb b 31) || eqb b 127
+
+-- Bytes that a name keeps as they are: ASCII letters, digits, `_`, `-`, and every byte of a character past ASCII
+abbrev pub keeps : ℕ → Bool
+keeps b = is_digit b || is_letter b || eqb b 95 || eqb b 45 || leb 128 b
+
+-- How a byte is written in a name (mode 0), a quoted string (1) or an unquoted URL (2)
+abbrev pub write_byte : ℕ → ℕ → List ℕ
+write_byte m b =
+    cond (eqb m 0) (cond (keeps b) [ b ] (cond (eqb b 0) fffd (cond (is_control b) (hex_esc b) (char_esc b))))
+      (cond (eqb m 1)
+        (cond (eqb b 34 || eqb b 92) (char_esc b) (cond (eqb b 0) fffd (cond (is_control b) (hex_esc b) [ b ])))
+        (cond (leb b 32 || eqb b 127) (hex_esc b)
+          (cond (eqb b 40 || eqb b 41 || eqb b 34 || eqb b 39 || eqb b 92) (char_esc b) [ b ])))
+
+-- Whether a byte is written as it is
+abbrev pub literal : ℕ → ℕ → Bool
+literal m b =
+    cond (eqb m 0) (keeps b)
+      (cond (eqb m 1) (not (eqb b 34 || eqb b 92 || eqb b 0 || is_control b))
+        (not (leb b 32 || eqb b 127 || eqb b 40 || eqb b 41 || eqb b 34 || eqb b 39 || eqb b 92)))
+
+abbrev pub write_name : List ℕ → List ℕ
+write_name v = each (write_byte 0) v
+
+-- What follows a `-` that starts an identifier: a digit there is escaped.
+abbrev pub ident_rest : List ℕ → List ℕ
+ident_rest w = cond (is_digit (at w 0)) (hex_esc (at w 0) ++ write_name (drop 1 w)) (write_name w)
+
+abbrev pub write_identifier : List ℕ → List ℕ
+write_identifier v =
+    cond (eqb (length v) 0) []
+      (cond (eqb (at v 0) 45 && eqb (at v 1) 45) (45 ∷ 45 ∷ write_name (drop 2 v))
+        (cond (eqb (length v) 1 && eqb (at v 0) 45) (92 ∷ [ 45 ])
+          (cond (eqb (at v 0) 45) (45 ∷ ident_rest (drop 1 v)) (ident_rest v))))
+
+abbrev pub write_string : List ℕ → List ℕ
+write_string v = 34 ∷ (each (write_byte 1) v ++ [ 34 ])
+
+-- ---- Tokens
+
+-- The decimal digits of `n`; `k` bounds the count.
+abbrev pub dec_go : ℕ → ℕ → List ℕ
+dec_go zero n = []
+dec_go (suc k) n = cond (ltb n 10) [ 48 + n ] (dec_go k (n / 10) ++ [ 48 + n % 10 ])
+
+abbrev pub decimal : ℕ → List ℕ
+decimal n = dec_go (suc n) n
+
+abbrev pub int_text : Bool → ℤ → List ℕ
+int_text s z =
+    cond (ltb_ℤ z (pos 0)) (45 ∷ decimal (magnitude z)) (cond s (43 ∷ decimal (magnitude z)) (decimal (magnitude z)))
+
+-- A unit `e`, or one that starts with `e-`, would be read as an exponent, so its `e` is escaped.
+abbrev pub e_unit : List ℕ → Bool
+e_unit u = (eqb (at u 0) 101 || eqb (at u 0) 69) && (eqb (length u) 1 || eqb (at u 1) 45)
+
+abbrev pub unit_text : List ℕ → List ℕ
+unit_text u = cond (e_unit u) (92 ∷ (54 ∷ (53 ∷ (32 ∷ each (write_byte 0) (drop 1 u))))) (write_identifier u)
+
+abbrev pub url_text : List ℕ → List ℕ
+url_text v = 117 ∷ (114 ∷ (108 ∷ (40 ∷ (each (write_byte 2) v ++ [ 41 ]))))
+
+-- What a token is written as; none for a number whose value isn't an integer
+abbrev pub css : Tok → Option (List ℕ)
+css (ident v) = Some (write_identifier v)
+css (at_keyword v) = Some (64 ∷ write_identifier v)
+css (hash v) = Some (35 ∷ write_name v)
+css (id_hash v) = Some (35 ∷ write_identifier v)
+css (quoted v) = Some (write_string v)
+css (url v) = Some (url_text v)
+css (delim c) = Some (encode c)
+css (number s None) = None
+css (number s (Some z)) = Some (int_text s z)
+css (percentage s None) = None
+css (percentage s (Some z)) = Some (int_text s z ++ [ 37 ])
+css (dimension s None u) = None
+css (dimension s (Some z) u) = Some (int_text s z ++ unit_text u)
+css (white_space v) = Some v
+css (comment v) = Some (47 ∷ (42 ∷ (v ++ (42 ∷ [ 47 ]))))
+css colon = Some [ 58 ]
+css semicolon = Some [ 59 ]
+css comma = Some [ 44 ]
+css include_match = Some (126 ∷ [ 61 ])
+css dash_match = Some (124 ∷ [ 61 ])
+css prefix_match = Some (94 ∷ [ 61 ])
+css suffix_match = Some (36 ∷ [ 61 ])
+css substring_match = Some (42 ∷ [ 61 ])
+css cdo = Some (60 ∷ (33 ∷ (45 ∷ [ 45 ])))
+css cdc = Some (45 ∷ (45 ∷ [ 62 ]))
+css (function v) = Some (write_identifier v ++ [ 40 ])
+css paren_block = Some [ 40 ]
+css square_block = Some [ 91 ]
+css curly_block = Some [ 123 ]
+css (bad_url v) = Some (117 ∷ (114 ∷ (108 ∷ (40 ∷ (v ++ [ 41 ])))))
+css (bad_string v) = Some (34 ∷ each (write_byte 1) v)
+css close_paren = Some [ 41 ]
+css close_square = Some [ 93 ]
+css close_curly = Some [ 125 ]
+
+abbrev pub written_of : List ℕ → Option (List ℕ) → Bool × List ℕ
+written_of old None = (false, old)
+written_of old (Some w) = (true, old ++ w)
+
+-- Whether the token is written, and the text after it
+abbrev pub written : List ℕ → Tok → Bool × List ℕ
+written old t = written_of old (css t)
+
+-- ---- Facts about writing
+
+pub each_app : (f : ℕ → List ℕ) (a b : List ℕ) → each f (a ++ b) ≡ each f a ++ each f b
+each_app f [] b = refl
+each_app f (x ∷ r) b = ap (λ l. f x ++ l) (each_app f r b) ∙ sym (append_assoc (f x) (each f r) (each f b))
+
+pub lit_one : (m b : ℕ) → literal m b ≡ true → write_byte m b ≡ [ b ]
+lit_one m b h = grind (h)
+
+-- A byte written otherwise is ASCII.
+pub lit_ascii : (m b : ℕ) → m ≤ 2 → literal m b ≡ false → b < 128
+lit_ascii m b le h = grind (h)
+
+pub dec_fuel : (a b n : ℕ) → n < a → n < b → dec_go a n ≡ dec_go b n
+dec_fuel zero b n l1 l2 = absurd (omega (l1))
+dec_fuel (suc a) zero n l1 l2 = absurd (omega (l2))
+dec_fuel (suc a) (suc b) n l1 l2 = go (ltb n 10) refl (dec_fuel a b (n / 10))
+  where
+    go : (q : Bool) → ltb n 10 ≡ q → (n / 10 < a → n / 10 < b → dec_go a (n / 10) ≡ dec_go b (n / 10))
+        → dec_go (suc a) n ≡ dec_go (suc b) n
+    go true e ih = rw e refl
+    go false e ih =
+        let ge : 10 ≤ n = grind (e) in
+        rw (e, ih (omega (l1, ge)) (omega (l2, ge))) refl
+
+pub decimal_small : (n : ℕ) → n < 10 → decimal n ≡ [ 48 + n % 10 ]
+decimal_small n lt = let e : ltb n 10 ≡ true = grind (lt) in let m : n % 10 ≡ n = omega in rw (e, m) refl
+
+pub decimal_step : (n : ℕ) → 10 ≤ n → decimal n ≡ decimal (n / 10) ++ [ 48 + n % 10 ]
+decimal_step n ge =
+    let e : ltb n 10 ≡ false = grind (ge) in
+    rw (e, dec_fuel n (suc (n / 10)) (n / 10) (omega (ge)) (omega)) refl
+
+-- ---- Facts for the loop that writes a value
+
+pub each_one : (f : ℕ → List ℕ) (c : ℕ) → each f [ c ] ≡ f c
+each_one f c = append-nil (f c)
+
+pub between_all : (t : List ℕ) (a : ℕ) → between t a (length t) ≡ drop a t
+between_all t a = ap (drop a) (take_of_length-le t omega)
+
+-- A byte written as itself
+pub wf_lit : (v out base : List ℕ) (m from start i : ℕ) → from ≤ start → start ≤ i → i < length v
+    → literal m (get_or v i 256) ≡ true
+    → out ++ between v start i ≡ base ++ each (write_byte m) (between v from i)
+    → out ++ between v start (suc i) ≡ base ++ each (write_byte m) (between v from (suc i))
+wf_lit v out base m from start i l1 l2 lt l h =
+    ap (λ x. out ++ x) (between_step v start i l2 lt) ∙ sym (append_assoc out (between v start i) [ get_or v i 256 ])
+      ∙ ap (λ x. x ++ [ get_or v i 256 ]) h
+      ∙ append_assoc base (each (write_byte m) (between v from i)) [ get_or v i 256 ]
+      ∙ ap (λ x. base ++ (each (write_byte m) (between v from i) ++ x)) (sym (lit_one m (get_or v i 256) l) ∙ sym (each_one (write_byte m) (get_or v i 256)))
+      ∙ ap (λ x. base ++ x) (sym (each_app (write_byte m) (between v from i) [ get_or v i 256 ]))
+      ∙ ap (λ x. base ++ each (write_byte m) x) (sym (between_step v from i (omega (l1, l2)) lt))
+
+-- A byte written as an escape: what was kept and the escape go out, and the next part starts after the byte.
+pub wf_esc : (v out base : List ℕ) (m from start i : ℕ) → from ≤ start → start ≤ i → i < length v
+    → out ++ between v start i ≡ base ++ each (write_byte m) (between v from i)
+    → ((out ++ between v start i) ++ write_byte m (get_or v i 256)) ++ between v (suc i) (suc i)
+      ≡ base ++ each (write_byte m) (between v from (suc i))
+wf_esc v out base m from start i l1 l2 lt h =
+    ap (λ x. ((out ++ between v start i) ++ write_byte m (get_or v i 256)) ++ x) (between_empty v (suc i))
+      ∙ append-nil _
+      ∙ ap (λ x. x ++ write_byte m (get_or v i 256)) h
+      ∙ append_assoc base (each (write_byte m) (between v from i)) (write_byte m (get_or v i 256))
+      ∙ ap (λ x. base ++ (each (write_byte m) (between v from i) ++ x)) (sym (each_one (write_byte m) (get_or v i 256)))
+      ∙ ap (λ x. base ++ x) (sym (each_app (write_byte m) (between v from i) [ get_or v i 256 ]))
+      ∙ ap (λ x. base ++ each (write_byte m) x) (sym (between_step v from i (omega (l1, l2)) lt))

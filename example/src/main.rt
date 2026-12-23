@@ -1,0 +1,50 @@
+// Copyright 2026 The cssparser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Writes a value that a user gave as a CSS string, proves that the text is that one string and nothing else,
+//! and prints the tokens of a rule that holds it.
+
+#![targets("x86_64-linux")]
+
+use cssparser::{serialize_identifier, serialize_string, to_css, tokenize, Token};
+
+ghost { from Rattle.cssparser.specs use quoted, tokens };
+ghost { from Rattle.cssparser.specs.Lemmas use fix_nul };
+
+/// A value as a CSS string. The contract follows from that of `serialize_string` and the lemma
+/// `string_round_trip` of cssparser: for every value, the text is one string token with that value, each NUL read
+/// as U+FFFD as CSS reads it. Whatever the value holds, it can't close the string and add CSS of its own.
+#[total]
+pub fn css_string(value: &str) -> String
+    ensures { tokens result ≡ [ quoted (fix_nul value.now) ] }
+{
+    let bytes = value.as_bytes();
+    let mut out = String::new();
+    serialize_string(value, &mut out);
+    out
+}
+
+#[unconfined]
+fn main() {
+    let value = "x\"; } body { color: red";
+    let text = css_string(value);
+    println!("{}", text);
+    let mut rule = String::from("a::after { content: ");
+    rule.push_str(&text);
+    rule.push_str(" }");
+    for (token, start, end) in tokenize(&rule).iter() {
+        let mut css = String::new();
+        if to_css(token, &mut css) {
+            let kind = match token {
+                Token::QuotedString(_) => "string",
+                Token::Ident(_) => "ident",
+                Token::WhiteSpace(_) => "space",
+                _ => "other",
+            };
+            println!("{} {}..{} {}", kind, start, end, css);
+        }
+    }
+    let mut name = String::new();
+    serialize_identifier("1st item", &mut name);
+    println!("{}", name);
+}

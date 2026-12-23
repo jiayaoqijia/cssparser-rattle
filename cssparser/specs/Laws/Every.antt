@@ -1,0 +1,396 @@
+-- Copyright 2026 The cssparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The round trip for every text, NUL included: the reader turns a NUL into U+FFFD (CSS Syntax 3, 3.3), and the
+-- writers write a NUL as U+FFFD too, so what is read back is the text with each NUL as U+FFFD.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Text.Utf8 use AreScalars, IsScalar, IsUtf8, encode, encode_all, last_bits
+from Rattle.cssparser.specs.Laws.RoundTrip use Clean, Stop, ident_back, ir_digit, ir_other, name_back, string_back,
+    wi_dash, wi_dashes, wi_one, wi_rest
+from Rattle.cssparser.specs.Tokens use Tok, at, at_keyword, bad_string, bad_url, cdc, cdo, close_curly, close_paren,
+    close_square, colon, comma, comment, curly_block, dash_match, delim, dimension, function, hash, id_hash,
+    include_match, number, paren_block, percentage, prefix_match, semicolon, square_block, substring_match,
+    suffix_match, url, white_space, is_hex, is_newline, is_ws, valid_escape, fffd, ident, is_digit, is_letter, is_name, is_name_start, name, plain,
+    quoted, token
+from Rattle.cssparser.specs.Write use css, each, each_app, hex_esc, ident_rest, is_control, keeps, write_byte, write_identifier,
+    write_name, write_string
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, eqb, false, leb, length, ltb, not, true, ℕ, ⊤, ◌&&◌, ◌++◌, ◌+◌,
+    ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- ---- Bytes
+
+-- Every element is a byte: so for every text, by `text_bytes`
+abbrev pub Bytes : List ℕ → Type 0
+Bytes [] = ⊤
+Bytes (b ∷ r) = (b < 256) × Bytes r
+
+pub bytes_app : (a b : List ℕ) → Bytes a → Bytes b → Bytes (a ++ b)
+bytes_app [] b ha hb = hb
+bytes_app (x ∷ r) b ha hb = (ha.0, bytes_app r b ha.1 hb)
+
+pub enc_1 : (c : ℕ) → ltb c 0x80 ≡ true → encode c ≡ [ c ]
+enc_1 c e1 = rw e1 refl
+
+pub enc_2 : (c : ℕ) → ltb c 0x80 ≡ false → ltb c 0x800 ≡ true → encode c ≡ [ 0xc0 + c / 0x40, last_bits c ]
+enc_2 c e1 e2 = rw (e1, e2) refl
+
+pub enc_3 : (c : ℕ) → ltb c 0x80 ≡ false → ltb c 0x800 ≡ false → ltb c 0x1_0000 ≡ true
+    → encode c ≡ [ 0xe0 + c / 0x1000, last_bits (c / 0x40), last_bits c ]
+enc_3 c e1 e2 e3 = rw (e1, e2, e3) refl
+
+pub enc_4 : (c : ℕ) → ltb c 0x80 ≡ false → ltb c 0x800 ≡ false → ltb c 0x1_0000 ≡ false
+    → encode c ≡ [ 0xf0 + c / 0x4_0000, last_bits (c / 0x1000), last_bits (c / 0x40), last_bits c ]
+enc_4 c e1 e2 e3 = rw (e1, e2, e3) refl
+
+pub last_byte : (n : ℕ) → last_bits n < 256
+last_byte n = grind
+
+pub bytes_encode : (c : ℕ) → c < 0x11_0000 → Bytes (encode c)
+bytes_encode c lt = go (ltb c 0x80) refl (ltb c 0x800) refl (ltb c 0x1_0000) refl
+  where
+    go : (a : Bool) → ltb c 0x80 ≡ a → (b : Bool) → ltb c 0x800 ≡ b → (d : Bool) → ltb c 0x1_0000 ≡ d → Bytes (encode c)
+    go true e1 b e2 d e3 = subst Bytes (sym (enc_1 c e1)) (grind (e1), tt)
+    go false e1 true e2 d e3 = subst Bytes (sym (enc_2 c e1 e2)) (grind (e2), (last_byte c, tt))
+    go false e1 false e2 true e3 =
+        subst Bytes (sym (enc_3 c e1 e2 e3)) (grind (e3), (last_byte (c / 0x40), (last_byte c, tt)))
+    go false e1 false e2 false e3 =
+        subst Bytes (sym (enc_4 c e1 e2 e3))
+          (grind (lt), (last_byte (c / 0x1000), (last_byte (c / 0x40), (last_byte c, tt))))
+
+pub scalar_small : (c : ℕ) → IsScalar c → c < 0x11_0000
+scalar_small c h = elim h [ inl a ↦ omega (a) | inr a ↦ a.1 ]
+
+pub bytes_all : (cs : List ℕ) → AreScalars cs → Bytes (encode_all cs)
+bytes_all [] h = tt
+bytes_all (c ∷ r) h = bytes_app (encode c) (encode_all r) (bytes_encode c (scalar_small c h.0)) (bytes_all r h.1)
+
+-- The bytes of every text are bytes.
+pub text_bytes : (t : List ℕ) → IsUtf8 t → Bytes t
+text_bytes t u = subst Bytes (sym u.2) (bytes_all u.0 u.1)
+
+-- ---- A NUL as U+FFFD
+
+-- The text as the reader gives it back: each NUL as U+FFFD
+abbrev pub fix_nul : List ℕ → List ℕ
+fix_nul [] = []
+fix_nul (b ∷ r) = cond (eqb b 0) (fffd ++ fix_nul r) (b ∷ fix_nul r)
+
+pub fix_true : (b : ℕ) (r : List ℕ) → eqb b 0 ≡ true → fix_nul (b ∷ r) ≡ 239 ∷ (191 ∷ (189 ∷ fix_nul r))
+fix_true b r e = rw e refl
+
+pub fix_other : (b : ℕ) (r : List ℕ) → eqb b 0 ≡ false → fix_nul (b ∷ r) ≡ b ∷ fix_nul r
+fix_other b r e = rw e refl
+
+-- A text without NUL is as it was.
+pub fix_clean : (v : List ℕ) → Clean v → fix_nul v ≡ v
+fix_clean [] c = refl
+fix_clean (b ∷ r) c = fix_other b r (grind (c.0)) ∙ ap (λ l. b ∷ l) (fix_clean r c.2)
+
+pub clean_fix : (v : List ℕ) → Bytes v → Clean (fix_nul v)
+clean_fix [] h = tt
+clean_fix (b ∷ r) h = go (eqb b 0) refl (clean_fix r h.1)
+  where
+    go : (q : Bool) → eqb b 0 ≡ q → Clean (fix_nul r) → Clean (fix_nul (b ∷ r))
+    go true e ih = subst Clean (sym (fix_true b r e)) (omega, omega, (omega, omega, (omega, omega, ih)))
+    go false e ih = subst Clean (sym (fix_other b r e)) (grind (e), h.0, ih)
+
+pub wz0 : write_byte 0 0 ≡ fffd
+unfolding is_digit is_letter
+wz0 = refl
+
+pub wz1 : write_byte 1 0 ≡ fffd
+wz1 = refl
+
+pub wf0 : each (write_byte 0) fffd ≡ fffd
+unfolding is_digit is_letter
+wf0 = refl
+
+pub wf1 : each (write_byte 1) fffd ≡ fffd
+wf1 = refl
+
+pub each_fix_m : (m : ℕ) → write_byte m 0 ≡ fffd → each (write_byte m) fffd ≡ fffd → (v : List ℕ)
+    → each (write_byte m) (fix_nul v) ≡ each (write_byte m) v
+each_fix_m m wz wf [] = refl
+each_fix_m m wz wf (b ∷ r) = go (eqb b 0) refl (each_fix_m m wz wf r)
+  where
+    go : (q : Bool) → eqb b 0 ≡ q → each (write_byte m) (fix_nul r) ≡ each (write_byte m) r
+        → each (write_byte m) (fix_nul (b ∷ r)) ≡ each (write_byte m) (b ∷ r)
+    go true e ih =
+        let p : b ≡ 0 = grind (e) in
+        ap (each (write_byte m)) (fix_true b r e)
+          ∙ each_app (write_byte m) fffd (fix_nul r)
+          ∙ ap (λ l. l ++ each (write_byte m) (fix_nul r)) wf
+          ∙ ap (λ l. fffd ++ l) ih
+          ∙ ap (λ l. l ++ each (write_byte m) r) (sym wz)
+          ∙ ap (λ x. write_byte m x ++ each (write_byte m) r) (sym p)
+    go false e ih =
+        ap (each (write_byte m)) (fix_other b r e)
+          ∙ ap (λ l. write_byte m b ++ l) ih
+
+pub name_fix : (v : List ℕ) → write_name (fix_nul v) ≡ write_name v
+name_fix = each_fix_m 0 wz0 wf0
+
+pub string_fix : (v : List ℕ) → write_string (fix_nul v) ≡ write_string v
+string_fix v = ap (λ l. 34 ∷ (l ++ [ 34 ])) (each_fix_m 1 wz1 wf1 v)
+
+pub dg0 : is_digit 0 ≡ false
+unfolding is_digit
+dg0 = refl
+
+pub dg239 : is_digit 239 ≡ false
+unfolding is_digit
+dg239 = refl
+
+pub ir_nd : (w : List ℕ) → is_digit (at w 0) ≡ false → ident_rest w ≡ write_name w
+ir_nd w d = rw d refl
+
+pub ir_keep : (b : ℕ) (r : List ℕ) → ident_rest (b ∷ fix_nul r) ≡ ident_rest (b ∷ r)
+ir_keep b r = go (is_digit b) refl
+  where
+    go : (q : Bool) → is_digit b ≡ q → ident_rest (b ∷ fix_nul r) ≡ ident_rest (b ∷ r)
+    go true d = ir_digit b (fix_nul r) d ∙ ap (λ l. hex_esc b ++ l) (name_fix r) ∙ sym (ir_digit b r d)
+    go false d = ir_other b (fix_nul r) d ∙ ap (λ l. write_byte 0 b ++ l) (name_fix r) ∙ sym (ir_other b r d)
+
+pub ir_fix : (w : List ℕ) → ident_rest (fix_nul w) ≡ ident_rest w
+ir_fix [] = refl
+ir_fix (b ∷ r) = go (eqb b 0) refl
+  where
+    go : (q : Bool) → eqb b 0 ≡ q → ident_rest (fix_nul (b ∷ r)) ≡ ident_rest (b ∷ r)
+    go true e =
+        let p : b ≡ 0 = grind (e) in
+        let d1 : is_digit (at (fix_nul (b ∷ r)) 0) ≡ false = rw (fix_true b r e) dg239 in
+        let d2 : is_digit (at (b ∷ r) 0) ≡ false = rw p dg0 in
+        ir_nd (fix_nul (b ∷ r)) d1 ∙ name_fix (b ∷ r) ∙ sym (ir_nd (b ∷ r) d2)
+    go false e = ap ident_rest (fix_other b r e) ∙ ir_keep b r
+
+-- An identifier that starts with no `-`
+pub wi_gen : (b : ℕ) (t : List ℕ) → eqb b 45 ≡ false → write_identifier (b ∷ t) ≡ ident_rest (b ∷ t)
+wi_gen b [] e = wi_one b e
+wi_gen b (c ∷ u) e = wi_rest b c u e
+
+-- After a `-`
+pub id_dash : (b : ℕ) (r : List ℕ) → eqb b 45 ≡ true → write_identifier (b ∷ fix_nul r) ≡ write_identifier (b ∷ r)
+id_dash b [] m = refl
+id_dash b (b2 ∷ r) m = go (eqb b2 0) (eqb b2 45) refl refl
+  where
+    go : (q q2 : Bool) → eqb b2 0 ≡ q → eqb b2 45 ≡ q2
+        → write_identifier (b ∷ fix_nul (b2 ∷ r)) ≡ write_identifier (b ∷ (b2 ∷ r))
+    go true q2 z m2 =
+        let p : b2 ≡ 0 = grind (z) in
+        let n : eqb b2 45 ≡ false = grind (p) in
+        ap (λ t. write_identifier (b ∷ t)) (fix_true b2 r z)
+          ∙ wi_dash b 239 (191 ∷ (189 ∷ fix_nul r)) m refl
+          ∙ ap (λ t. 45 ∷ ident_rest t) (sym (fix_true b2 r z))
+          ∙ ap (λ l. 45 ∷ l) (ir_fix (b2 ∷ r))
+          ∙ sym (wi_dash b b2 r m n)
+    go false true z m2 =
+        ap (λ t. write_identifier (b ∷ t)) (fix_other b2 r z)
+          ∙ wi_dashes b b2 (fix_nul r) m m2
+          ∙ ap (λ l. 45 ∷ (45 ∷ l)) (name_fix r)
+          ∙ sym (wi_dashes b b2 r m m2)
+    go false false z m2 =
+        ap (λ t. write_identifier (b ∷ t)) (fix_other b2 r z)
+          ∙ wi_dash b b2 (fix_nul r) m m2
+          ∙ ap (λ l. 45 ∷ l) (ir_keep b2 r)
+          ∙ sym (wi_dash b b2 r m m2)
+
+-- A first byte that isn't NUL
+pub id_keep : (b : ℕ) (r : List ℕ) → eqb b 0 ≡ false → write_identifier (b ∷ fix_nul r) ≡ write_identifier (b ∷ r)
+id_keep b r z = go (eqb b 45) refl
+  where
+    go : (q : Bool) → eqb b 45 ≡ q → write_identifier (b ∷ fix_nul r) ≡ write_identifier (b ∷ r)
+    go false m = wi_gen b (fix_nul r) m ∙ ap ident_rest (sym (fix_other b r z)) ∙ ir_fix (b ∷ r) ∙ sym (wi_gen b r m)
+    go true m = id_dash b r m
+
+pub id_fix : (v : List ℕ) → write_identifier (fix_nul v) ≡ write_identifier v
+id_fix [] = refl
+id_fix (b ∷ r) = go (eqb b 0) refl
+  where
+    go : (q : Bool) → eqb b 0 ≡ q → write_identifier (fix_nul (b ∷ r)) ≡ write_identifier (b ∷ r)
+    go true e =
+        let p : b ≡ 0 = grind (e) in
+        let m : eqb b 45 ≡ false = grind (p) in
+        ap write_identifier (fix_true b r e)
+          ∙ wi_rest 239 191 (189 ∷ fix_nul r) refl
+          ∙ ap ident_rest (sym (fix_true b r e))
+          ∙ ir_fix (b ∷ r)
+          ∙ sym (wi_gen b r m)
+    go false e = ap write_identifier (fix_other b r e) ∙ id_keep b r e
+
+pub fix_long : (v : List ℕ) → 0 < length v → 0 < length (fix_nul v)
+fix_long [] nz = absurd (omega (nz))
+fix_long (b ∷ r) nz = go (eqb b 0) refl
+  where
+    go : (q : Bool) → eqb b 0 ≡ q → 0 < length (fix_nul (b ∷ r))
+    go true e = rw (fix_true b r e) (grind)
+    go false e = rw (fix_other b r e) (grind)
+
+-- ---- The round trips
+
+-- Every text, written as a string and read back, is the same text with each NUL as U+FFFD, and the text after it
+-- is left as it was.
+pub string_every : (v s : List ℕ) → Bytes v → token (write_string v ++ s) ≡ Some (quoted (fix_nul v), s)
+string_every v s h = ap (λ w. token (w ++ s)) (sym (string_fix v)) ∙ string_back (fix_nul v) s (clean_fix v h)
+
+pub ident_every : (v s : List ℕ) → Bytes v → 0 < length v → Stop s
+    → token (write_identifier v ++ s) ≡ Some (ident (fix_nul v), s)
+ident_every v s h nz st =
+    ap (λ w. token (w ++ s)) (sym (id_fix v)) ∙ ident_back (fix_nul v) s (clean_fix v h) (fix_long v nz) st
+
+pub name_every : (v s : List ℕ) → Bytes v → Stop s → name plain (write_name v ++ s) ≡ (fix_nul v, s)
+name_every v s h st = ap (λ w. name plain (w ++ s)) (sym (name_fix v)) ∙ name_back (fix_nul v) s (clean_fix v h) st
+
+
+-- ---- Tokens of fixed text
+
+pub back_colon : (s : List ℕ) → token (([ 58 ]) ++ s) ≡ Some (colon, s)
+unfolding is_ws is_newline is_digit is_hex is_letter is_name_start is_name valid_escape
+back_colon s = refl
+
+pub back_semicolon : (s : List ℕ) → token (([ 59 ]) ++ s) ≡ Some (semicolon, s)
+unfolding is_ws is_newline is_digit is_hex is_letter is_name_start is_name valid_escape
+back_semicolon s = refl
+
+pub back_comma : (s : List ℕ) → token (([ 44 ]) ++ s) ≡ Some (comma, s)
+unfolding is_ws is_newline is_digit is_hex is_letter is_name_start is_name valid_escape
+back_comma s = refl
+
+pub back_include_match : (s : List ℕ) → token ((126 ∷ [ 61 ]) ++ s) ≡ Some (include_match, s)
+unfolding is_ws is_newline is_digit is_hex is_letter is_name_start is_name valid_escape
+back_include_match s = refl
+
+pub back_dash_match : (s : List ℕ) → token ((124 ∷ [ 61 ]) ++ s) ≡ Some (dash_match, s)
+unfolding is_ws is_newline is_digit is_hex is_letter is_name_start is_name valid_escape
+back_dash_match s = refl
+
+pub back_prefix_match : (s : List ℕ) → token ((94 ∷ [ 61 ]) ++ s) ≡ Some (prefix_match, s)
+unfolding is_ws is_newline is_digit is_hex is_letter is_name_start is_name valid_escape
+back_prefix_match s = refl
+
+pub back_suffix_match : (s : List ℕ) → token ((36 ∷ [ 61 ]) ++ s) ≡ Some (suffix_match, s)
+unfolding is_ws is_newline is_digit is_hex is_letter is_name_start is_name valid_escape
+back_suffix_match s = refl
+
+pub back_substring_match : (s : List ℕ) → token ((42 ∷ [ 61 ]) ++ s) ≡ Some (substring_match, s)
+unfolding is_ws is_newline is_digit is_hex is_letter is_name_start is_name valid_escape
+back_substring_match s = refl
+
+pub back_cdo : (s : List ℕ) → token ((60 ∷ (33 ∷ (45 ∷ [ 45 ]))) ++ s) ≡ Some (cdo, s)
+unfolding is_ws is_newline is_digit is_hex is_letter is_name_start is_name valid_escape
+back_cdo s = refl
+
+pub back_cdc : (s : List ℕ) → token ((45 ∷ (45 ∷ [ 62 ])) ++ s) ≡ Some (cdc, s)
+unfolding is_ws is_newline is_digit is_hex is_letter is_name_start is_name valid_escape
+back_cdc s = refl
+
+pub back_paren_block : (s : List ℕ) → token (([ 40 ]) ++ s) ≡ Some (paren_block, s)
+unfolding is_ws is_newline is_digit is_hex is_letter is_name_start is_name valid_escape
+back_paren_block s = refl
+
+pub back_square_block : (s : List ℕ) → token (([ 91 ]) ++ s) ≡ Some (square_block, s)
+unfolding is_ws is_newline is_digit is_hex is_letter is_name_start is_name valid_escape
+back_square_block s = refl
+
+pub back_curly_block : (s : List ℕ) → token (([ 123 ]) ++ s) ≡ Some (curly_block, s)
+unfolding is_ws is_newline is_digit is_hex is_letter is_name_start is_name valid_escape
+back_curly_block s = refl
+
+pub back_close_paren : (s : List ℕ) → token (([ 41 ]) ++ s) ≡ Some (close_paren, s)
+unfolding is_ws is_newline is_digit is_hex is_letter is_name_start is_name valid_escape
+back_close_paren s = refl
+
+pub back_close_square : (s : List ℕ) → token (([ 93 ]) ++ s) ≡ Some (close_square, s)
+unfolding is_ws is_newline is_digit is_hex is_letter is_name_start is_name valid_escape
+back_close_square s = refl
+
+pub back_close_curly : (s : List ℕ) → token (([ 125 ]) ++ s) ≡ Some (close_curly, s)
+unfolding is_ws is_newline is_digit is_hex is_letter is_name_start is_name valid_escape
+back_close_curly s = refl
+
+-- The kinds of token whose text is fixed
+abbrev pub Fixed : Tok → Type 0
+Fixed (ident v) = ⊥
+Fixed (at_keyword v) = ⊥
+Fixed (hash v) = ⊥
+Fixed (id_hash v) = ⊥
+Fixed (quoted v) = ⊥
+Fixed (url v) = ⊥
+Fixed (delim c) = ⊥
+Fixed (number a b) = ⊥
+Fixed (percentage a b) = ⊥
+Fixed (dimension a b u) = ⊥
+Fixed (white_space v) = ⊥
+Fixed (comment v) = ⊥
+Fixed (function v) = ⊥
+Fixed (bad_url v) = ⊥
+Fixed (bad_string v) = ⊥
+Fixed colon = ⊤
+Fixed semicolon = ⊤
+Fixed comma = ⊤
+Fixed include_match = ⊤
+Fixed dash_match = ⊤
+Fixed prefix_match = ⊤
+Fixed suffix_match = ⊤
+Fixed substring_match = ⊤
+Fixed cdo = ⊤
+Fixed cdc = ⊤
+Fixed paren_block = ⊤
+Fixed square_block = ⊤
+Fixed curly_block = ⊤
+Fixed close_paren = ⊤
+Fixed close_square = ⊤
+Fixed close_curly = ⊤
+
+-- Each token of fixed text, written and read back, is the same token, whatever follows.
+pub fixed_every : (k : Tok) → Fixed k → (w s : List ℕ) → css k ≡ Some w → token (w ++ s) ≡ Some (k, s)
+fixed_every (ident v) f w s e = absurd f
+fixed_every (at_keyword v) f w s e = absurd f
+fixed_every (hash v) f w s e = absurd f
+fixed_every (id_hash v) f w s e = absurd f
+fixed_every (quoted v) f w s e = absurd f
+fixed_every (url v) f w s e = absurd f
+fixed_every (delim c) f w s e = absurd f
+fixed_every (number a b) f w s e = absurd f
+fixed_every (percentage a b) f w s e = absurd f
+fixed_every (dimension a b u) f w s e = absurd f
+fixed_every (white_space v) f w s e = absurd f
+fixed_every (comment v) f w s e = absurd f
+fixed_every (function v) f w s e = absurd f
+fixed_every (bad_url v) f w s e = absurd f
+fixed_every (bad_string v) f w s e = absurd f
+fixed_every colon f w s e =
+    let p : ([ 58 ]) ≡ w = cc (e) in subst (λ x. token (x ++ s) ≡ Some (colon, s)) p (back_colon s)
+fixed_every semicolon f w s e =
+    let p : ([ 59 ]) ≡ w = cc (e) in subst (λ x. token (x ++ s) ≡ Some (semicolon, s)) p (back_semicolon s)
+fixed_every comma f w s e =
+    let p : ([ 44 ]) ≡ w = cc (e) in subst (λ x. token (x ++ s) ≡ Some (comma, s)) p (back_comma s)
+fixed_every include_match f w s e =
+    let p : (126 ∷ [ 61 ]) ≡ w = cc (e) in subst (λ x. token (x ++ s) ≡ Some (include_match, s)) p (back_include_match s)
+fixed_every dash_match f w s e =
+    let p : (124 ∷ [ 61 ]) ≡ w = cc (e) in subst (λ x. token (x ++ s) ≡ Some (dash_match, s)) p (back_dash_match s)
+fixed_every prefix_match f w s e =
+    let p : (94 ∷ [ 61 ]) ≡ w = cc (e) in subst (λ x. token (x ++ s) ≡ Some (prefix_match, s)) p (back_prefix_match s)
+fixed_every suffix_match f w s e =
+    let p : (36 ∷ [ 61 ]) ≡ w = cc (e) in subst (λ x. token (x ++ s) ≡ Some (suffix_match, s)) p (back_suffix_match s)
+fixed_every substring_match f w s e =
+    let p : (42 ∷ [ 61 ]) ≡ w = cc (e) in subst (λ x. token (x ++ s) ≡ Some (substring_match, s)) p (back_substring_match s)
+fixed_every cdo f w s e =
+    let p : (60 ∷ (33 ∷ (45 ∷ [ 45 ]))) ≡ w = cc (e) in subst (λ x. token (x ++ s) ≡ Some (cdo, s)) p (back_cdo s)
+fixed_every cdc f w s e =
+    let p : (45 ∷ (45 ∷ [ 62 ])) ≡ w = cc (e) in subst (λ x. token (x ++ s) ≡ Some (cdc, s)) p (back_cdc s)
+fixed_every paren_block f w s e =
+    let p : ([ 40 ]) ≡ w = cc (e) in subst (λ x. token (x ++ s) ≡ Some (paren_block, s)) p (back_paren_block s)
+fixed_every square_block f w s e =
+    let p : ([ 91 ]) ≡ w = cc (e) in subst (λ x. token (x ++ s) ≡ Some (square_block, s)) p (back_square_block s)
+fixed_every curly_block f w s e =
+    let p : ([ 123 ]) ≡ w = cc (e) in subst (λ x. token (x ++ s) ≡ Some (curly_block, s)) p (back_curly_block s)
+fixed_every close_paren f w s e =
+    let p : ([ 41 ]) ≡ w = cc (e) in subst (λ x. token (x ++ s) ≡ Some (close_paren, s)) p (back_close_paren s)
+fixed_every close_square f w s e =
+    let p : ([ 93 ]) ≡ w = cc (e) in subst (λ x. token (x ++ s) ≡ Some (close_square, s)) p (back_close_square s)
+fixed_every close_curly f w s e =
+    let p : ([ 125 ]) ≡ w = cc (e) in subst (λ x. token (x ++ s) ≡ Some (close_curly, s)) p (back_close_curly s)

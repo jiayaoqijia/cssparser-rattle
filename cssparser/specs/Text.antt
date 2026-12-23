@@ -1,0 +1,124 @@
+-- Copyright 2026 The cssparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Facts about positions in a text: the bytes there, the text between two of them, and where a text may be cut.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Text.Str use IsBoundary, between, following, is_utf8, lowest_after, passes
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, drop, eqb, false, leb, length, ltb, take, true, ℕ, ◌&&◌, ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌,
+    ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use
+    drop-append_of_le, drop-eq-get_or-cons, drop-nil, drop_of_length-le, get_elem?, get_or, length-take,
+    length-take_of_le, take-suc, get_or-eq_default, get_or-drop
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use none, some
+from std.List use append_assoc
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- A byte that a text has
+pub elem_at : (s : List ℕ) (i b d : ℕ) → get_elem? s i ≡ some b → (i < length s) × (get_or s i d ≡ b)
+elem_at [] i b d h = absurd (cc h)
+elem_at (x ∷ xs) zero b d h = (omega, cc h)
+elem_at (x ∷ xs) (suc i) b d h = let r = elem_at xs i b d h in (omega r.0, r.1)
+
+-- Before an ASCII byte, or at the end, a text may be cut.
+pub boundary_ascii : (s : List ℕ) (i : ℕ) → i ≤ length s → (i < length s → get_or s i 256 < 128) → IsBoundary s i
+boundary_ascii s i le lt = (le, λ byte _ h. λ two. let e = elem_at s i byte 256 h in absurd (grind (lt e.0, e.1, two)))
+
+pub boundary_at : (s : List ℕ) (i : ℕ) → i ≤ length s → (i < length s → get_or s i 256 / 64 ≡ 2 → ⊥)
+    → IsBoundary s i
+boundary_at s i le notc = (le, λ byte _ h. λ two. let e = elem_at s i byte 256 h in notc e.0 (rw e.1 two))
+
+-- In UTF-8 the byte after an ASCII byte starts a character.
+pub passes_after : (s : List ℕ) (count previous i b : ℕ) → passes s count previous ≡ true → i < length s
+    → get_or s i 256 < 128 → get_elem? s (suc i) ≡ some b → b / 64 ≢ 2
+passes_after [] count previous i b h lt la hb = absurd (omega lt)
+passes_after (x ∷ []) count previous zero b h lt la hb = absurd (cc hb)
+passes_after (x ∷ (y ∷ r)) count previous zero b h lt la hb =
+    λ two. let yb : y ≡ b = cc hb in absurd (grind (h, la, yb, two))
+passes_after (x ∷ r) count previous (suc i) b h lt la hb =
+    passes_after r (cond (eqb count 0) (following x) (count - 1)) x i b (grind h) (omega lt) la hb
+
+pub boundary_after : (s : List ℕ) (i : ℕ) → is_utf8 s ≡ true → i < length s → get_or s i 256 < 128
+    → IsBoundary s (suc i)
+boundary_after s i u lt la = (omega lt, λ b _ h. passes_after s 0 0 i b u lt la h)
+
+-- The rest of a text from a position
+pub drop_step : (s : List ℕ) (i : ℕ) → i < length s → drop i s ≡ get_or s i 256 ∷ drop (suc i) s
+drop_step s i lt = drop-eq-get_or-cons s i 256 lt
+
+pub between_step : (s : List ℕ) (a i : ℕ) → a ≤ i → i < length s
+    → between s a (suc i) ≡ between s a i ++ [ get_or s i 256 ]
+between_step s a i le lt =
+    rw (take-suc s i 256 lt)
+      (drop-append_of_le a (take i s) [ get_or s i 256 ] (rw (length-take_of_le i s (omega lt)) le))
+
+pub between_empty : (s : List ℕ) (a : ℕ) → between s a a ≡ []
+between_empty s a = drop_of_length-le (take a s) (rw (length-take a s) omega)
+
+pub drop_step2 : (s : List ℕ) (i : ℕ) → suc i < length s
+    → drop i s ≡ get_or s i 256 ∷ (get_or s (suc i) 256 ∷ drop (suc (suc i)) s)
+drop_step2 s i lt = drop_step s i (omega lt) ∙ ap (λ t. get_or s i 256 ∷ t) (drop_step s (suc i) lt)
+
+pub drop_end : (s : List ℕ) (i : ℕ) → length s ≤ i → drop i s ≡ []
+drop_end s i le = drop_of_length-le s le
+
+-- A byte that the slice of a text has is the text's byte there.
+pub byte_is : (s : List ℕ) (i b : ℕ) → get_elem? s i ≡ some b → get_or s i 256 ≡ b
+byte_is s i b h = (elem_at s i b 256 h).1
+
+-- A byte read as a real byte lies inside the text.
+pub in_range : (s : List ℕ) (j b : ℕ) → get_or s j 256 ≡ b → b < 256 → j < length s
+in_range s j b e lt =
+    let cases : (j < length s) ⊎ (length s ≤ j) = omega in
+    elim cases [ inl h ↦ h | inr h ↦ absurd (omega (lt, sym (get_or-eq_default s 256 h) ∙ e)) ]
+
+-- The rest of a text from a position inside it, and from the next one
+pub split_at : (s : List ℕ) (i : ℕ) → i < length s
+    → (drop i s ≡ get_or s i 256 ∷ drop (suc i) s)
+      × (((suc i < length s) × (drop (suc i) s ≡ get_or s (suc i) 256 ∷ drop (suc (suc i)) s))
+         ⊎ ((length s ≡ suc i) × (drop (suc i) s ≡ []) × (get_or s (suc i) 256 ≡ 256)))
+split_at s i lt =
+    let cases : (suc i < length s) ⊎ (length s ≤ suc i) = omega in
+    (drop_step s i lt,
+     elim cases [
+       inl h ↦ inl (h, drop_step s (suc i) h)
+     | inr h ↦ inr (omega (lt, h), drop_end s (suc i) h, get_or-eq_default s 256 h)
+     ])
+
+-- The first byte of the rest of a text is its byte there.
+pub get_or_drop : (t : List ℕ) (j : ℕ) → get_or (drop j t) 0 256 ≡ get_or t j 256
+get_or_drop t j =
+    let cases : (j < length t) ⊎ (length t ≤ j) = omega in
+    elim cases [
+      inl lt ↦ rw (drop_step t j lt) refl
+    | inr le ↦ rw (drop_end t j le, get_or-eq_default t 256 le) refl
+    ]
+
+pub between_step2 : (s : List ℕ) (a i : ℕ) → a ≤ i → suc i < length s
+    → between s a (suc (suc i)) ≡ between s a i ++ (get_or s i 256 ∷ [ get_or s (suc i) 256 ])
+between_step2 s a i le lt =
+    between_step s a (suc i) (omega le) lt ∙ ap (λ l. l ++ [ get_or s (suc i) 256 ]) (between_step s a i le (omega lt))
+      ∙ append_assoc (between s a i) [ get_or s i 256 ] [ get_or s (suc i) 256 ]
+
+-- An ASCII byte at `i`: the text goes on past it, and `i + 1` is a boundary.
+pub step_ascii : (t : List ℕ) (i b j : ℕ) → j ≡ i + 1 → is_utf8 t ≡ true → get_or t i 256 ≡ b → b < 128
+    → (j ≤ length t) × IsBoundary t j
+step_ascii t i b j ej u e h =
+    let lt : i < length t = in_range t i b e omega in
+    let ac : get_or t i 256 < 128 = rw e h in
+    let sj : suc i ≡ j = omega (ej) in
+    (omega (lt, ej), subst (IsBoundary t) sj (boundary_after t i u lt ac))
+
+-- The bytes of the rest of a text
+pub at_rest : (t : List ℕ) (i k b : ℕ) → get_or t (i + k) 256 ≡ b → get_or (drop i t) k 256 ≡ b
+at_rest t i k b e = get_or-drop i t k 256 ∙ e
+
+pub at_rest0 : (t : List ℕ) (i b : ℕ) → get_or t i 256 ≡ b → get_or (drop i t) 0 256 ≡ b
+at_rest0 t i b e =
+    let z : i ≡ i + 0 = omega in
+    get_or-drop i t 0 256 ∙ ap (λ k. get_or t k 256) (sym z) ∙ e
+
+pub boundary_zero : (t : List ℕ) → IsBoundary t 0
+boundary_zero t = (omega, λ b z _ _. absurd (omega (z)))

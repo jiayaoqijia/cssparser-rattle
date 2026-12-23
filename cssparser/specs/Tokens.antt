@@ -1,0 +1,604 @@
+-- Copyright 2026 The cssparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The tokens of a text, by CSS Syntax Level 3, section 4 ("Tokenization"), written anew from the standard.
+--
+-- A text is its UTF-8 bytes, and the definition reads it a byte at a time. Every byte of a character that isn't
+-- ASCII is 128 or more, and every such character is a name code point, so reading bytes gives the same tokens as
+-- reading code points. The standard first replaces CR LF, CR and FF by LF and NUL by U+FFFD; the definition does
+-- that where it reads them. 256 stands for the end of the text.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Text.Utf8 use IsScalar, encode
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, leb, length, ltb, not, pos, true, ℕ, ℤ, ◌&&◌, ◌*◌,
+    ◌++◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌||◌, ◌∷◌, ◌≡◌, ◌≤◌
+from RattleIntegers.Integer use neg_ℤ
+from native.List use get_or
+from std.List use append-nil, append_assoc
+from std.Logic use inl, inr, ◌⊎◌
+from Rattle.core.specs.Text.Str use between
+from Rattle.cssparser.specs.Text use between_step, drop_end, drop_step, drop_step2
+from std.Path use ap, refl, sym, ◌∙◌
+from Rattle.cssparser.types use
+    AtKeyword, BadString, BadUrl, CDC, CDO, CloseCurlyBracket, CloseParenthesis, CloseSquareBracket, Colon, Comma,
+    Comment, CurlyBracketBlock, DashMatch, Delim, Dimension, Function, Hash, IDHash, Ident, IncludeMatch, Number,
+    ParenthesisBlock, Percentage, PrefixMatch, QuotedString, Semicolon, SquareBracketBlock, SubstringMatch,
+    SuffixMatch, Token, UnquotedUrl, WhiteSpace
+
+-- ---- The kinds of token, without the value of a number as a float
+
+pub data Tok : Type 0 where
+  ident : List ℕ → Tok
+  at_keyword : List ℕ → Tok
+  hash : List ℕ → Tok
+  id_hash : List ℕ → Tok
+  quoted : List ℕ → Tok
+  url : List ℕ → Tok
+  delim : ℕ → Tok
+  number : Bool → Option ℤ → Tok
+  percentage : Bool → Option ℤ → Tok
+  dimension : Bool → Option ℤ → List ℕ → Tok
+  white_space : List ℕ → Tok
+  comment : List ℕ → Tok
+  colon : Tok
+  semicolon : Tok
+  comma : Tok
+  include_match : Tok
+  dash_match : Tok
+  prefix_match : Tok
+  suffix_match : Tok
+  substring_match : Tok
+  cdo : Tok
+  cdc : Tok
+  function : List ℕ → Tok
+  paren_block : Tok
+  square_block : Tok
+  curly_block : Tok
+  bad_url : List ℕ → Tok
+  bad_string : List ℕ → Tok
+  close_paren : Tok
+  close_square : Tok
+  close_curly : Tok
+
+-- ---- Code points (4.2)
+
+abbrev pub at : List ℕ → ℕ → ℕ
+at s k = get_or s k 256
+
+unfoldable pub is_newline : ℕ → Bool
+is_newline c = eqb c 10 || eqb c 12 || eqb c 13
+
+unfoldable pub is_ws : ℕ → Bool
+is_ws c = eqb c 32 || eqb c 9 || is_newline c
+
+unfoldable pub is_digit : ℕ → Bool
+is_digit c = leb 48 c && leb c 57
+
+unfoldable pub is_hex : ℕ → Bool
+is_hex c = is_digit c || (leb 65 c && leb c 70) || (leb 97 c && leb c 102)
+
+abbrev pub hex_value : ℕ → ℕ
+hex_value c = cond (is_digit c) (c - 48) (cond (leb 97 c) (c - 87) (c - 55))
+
+unfoldable pub is_letter : ℕ → Bool
+is_letter c = (leb 65 c && leb c 90) || (leb 97 c && leb c 122)
+
+-- NUL counts as U+FFFD, which is a name code point.
+unfoldable pub is_name_start : ℕ → Bool
+is_name_start c = is_letter c || eqb c 95 || (leb 128 c && ltb c 256) || eqb c 0
+
+unfoldable pub is_name : ℕ → Bool
+is_name c = is_name_start c || is_digit c || eqb c 45
+
+unfoldable pub non_printable : ℕ → Bool
+non_printable c = (leb 1 c && leb c 8) || eqb c 11 || (leb 14 c && leb c 31) || eqb c 127
+
+-- 4.3.8: whether two code points are a valid escape
+unfoldable pub valid_escape : ℕ → ℕ → Bool
+valid_escape a b = eqb a 92 && not (is_newline b)
+
+-- 4.3.9: whether three code points would start an ident sequence
+abbrev pub starts_ident : List ℕ → Bool
+starts_ident s =
+    cond (eqb (at s 0) 45) (is_name_start (at s 1) || eqb (at s 1) 45 || valid_escape (at s 1) (at s 2))
+      (cond (is_name_start (at s 0)) true (valid_escape (at s 0) (at s 1)))
+
+-- 4.3.10: whether three code points would start a number
+abbrev pub starts_number : List ℕ → Bool
+starts_number s =
+    cond (eqb (at s 0) 43 || eqb (at s 0) 45)
+      (is_digit (at s 1) || (eqb (at s 1) 46 && is_digit (at s 2)))
+      (cond (eqb (at s 0) 46) (is_digit (at s 1)) (is_digit (at s 0)))
+
+-- ---- Escapes (4.3.7)
+
+abbrev pub fffd : List ℕ
+fffd = [ 239, 191, 189 ]
+
+-- A code point that an escape gives: U+FFFD for 0, a surrogate or one past U+10FFFF.
+abbrev pub escape_value : ℕ → List ℕ
+escape_value v = cond (eqb v 0 || (leb 55296 v && leb v 57343) || ltb 1114111 v) fffd (encode v)
+
+-- An escaped code point that isn't a hex digit stands for itself. Its first byte is enough: the others follow as
+-- they are, since they are 128 or more.
+abbrev pub escaped : ℕ → List ℕ
+escaped b = cond (eqb b 0) fffd [ b ]
+
+-- Where an escape is: in no escape, after `k` hex digits of value `v`, or after a CR that a LF may follow.
+pub data Esc : Type 0 where
+  plain : Esc
+  hex : ℕ → ℕ → Esc
+  cr : Esc
+
+-- What an escape adds when it ends.
+abbrev pub pending : Esc → List ℕ
+pending plain = []
+pending (hex _ v) = escape_value v
+pending cr = []
+
+-- Whether the next byte is one more hex digit of the escape.
+abbrev pub hexing : Esc → ℕ → Bool
+hexing plain _ = false
+hexing (hex k _) c = is_hex c && ltb k 6
+hexing cr _ = false
+
+abbrev pub more : Esc → ℕ → Esc
+more plain _ = plain
+more (hex k v) c = hex (suc k) (v * 16 + hex_value c)
+more cr _ = cr
+
+-- Whether the next byte ends the escape and is taken with it: one whitespace after hex digits, or the LF of a CR LF.
+abbrev pub skips : Esc → ℕ → Bool
+skips plain _ = false
+skips (hex _ _) c = is_ws c
+skips cr c = eqb c 10
+
+abbrev pub after_skip : Esc → ℕ → Esc
+after_skip plain _ = plain
+after_skip (hex _ _) c = cond (eqb c 13) cr plain
+after_skip cr _ = plain
+
+-- The escape state as the code holds it: a kind (0 none, 1 hex digits, 2 after a CR), a count and a value
+abbrev pub esc_of : ℕ → ℕ → ℕ → Esc
+esc_of zero _ _ = plain
+esc_of (suc zero) k v = hex k v
+esc_of (suc (suc _)) _ _ = cr
+
+-- A value and what is after it, with `xs` put before the value
+abbrev pub pre : {R : Type 0} → List ℕ → List ℕ × R → List ℕ × R
+pre xs p = (xs ++ p.0, p.1)
+
+pub pre_pre : {R : Type 0} (a b : List ℕ) (x : List ℕ × R) → pre a (pre b x) ≡ pre (a ++ b) x
+pre_pre a b x = ap (λ l. (l, x.1)) (sym (append_assoc a b x.0))
+
+pub pre_nil : {R : Type 0} (x : List ℕ × R) → pre [] x ≡ x
+pre_nil x = refl
+
+-- ---- Names (4.3.11): the value, and what is after it
+
+abbrev pub name : Esc → List ℕ → List ℕ × List ℕ
+name m [] = (pending m, [])
+name m (c ∷ []) =
+    cond (hexing m c) (pending (more m c), [])
+      (pre (pending m)
+        (cond (skips m c) ([], [])
+          (cond (eqb c 0) (fffd, [])
+            (cond (is_name c) ([ c ], [])
+              (cond (eqb c 92) (fffd, []) ([], [ c ]))))))
+name m (c ∷ (b ∷ r)) =
+    cond (hexing m c) (name (more m c) (b ∷ r))
+      (pre (pending m)
+        (cond (skips m c) (name (after_skip m c) (b ∷ r))
+          (cond (eqb c 0) (pre fffd (name plain (b ∷ r)))
+            (cond (is_name c) (pre [ c ] (name plain (b ∷ r)))
+              (cond (valid_escape c b)
+                (cond (is_hex b) (name (hex 1 (hex_value b)) r) (pre (escaped b) (name plain r)))
+                ([], c ∷ (b ∷ r)))))))
+
+-- ---- Strings (4.3.5): the value, what is after it, and whether it is a bad string. `q` is the quote.
+
+abbrev pub string_body : ℕ → Esc → List ℕ → List ℕ × (List ℕ × Bool)
+string_body q m [] = (pending m, ([], false))
+string_body q m (c ∷ []) =
+    cond (hexing m c) (pending (more m c), ([], false))
+      (pre (pending m)
+        (cond (skips m c) ([], ([], false))
+          (cond (eqb c q) ([], ([], false))
+            (cond (is_newline c) ([], ([ c ], true))
+              (cond (eqb c 92) ([], ([], false))
+                (cond (eqb c 0) (fffd, ([], false)) ([ c ], ([], false))))))))
+string_body q m (c ∷ (b ∷ r)) =
+    cond (hexing m c) (string_body q (more m c) (b ∷ r))
+      (pre (pending m)
+        (cond (skips m c) (string_body q (after_skip m c) (b ∷ r))
+          (cond (eqb c q) ([], (b ∷ r, false))
+            (cond (is_newline c) ([], (c ∷ (b ∷ r), true))
+              (cond (eqb c 92)
+                (cond (is_newline b) (string_body q (cond (eqb b 13) cr plain) r)
+                  (cond (is_hex b) (string_body q (hex 1 (hex_value b)) r)
+                    (pre (escaped b) (string_body q plain r))))
+                (cond (eqb c 0) (pre fffd (string_body q plain (b ∷ r)))
+                  (pre [ c ] (string_body q plain (b ∷ r)))))))))
+
+-- ---- URLs (4.3.6, 4.3.14)
+
+abbrev pub skip_ws : List ℕ → List ℕ
+skip_ws [] = []
+skip_ws (c ∷ r) = cond (is_ws c) (skip_ws r) (c ∷ r)
+
+-- After whitespace in a URL, only `)` or the end may follow.
+abbrev pub url_end : List ℕ → List ℕ × (List ℕ × Bool)
+url_end s =
+    cond (eqb (at (skip_ws s) 0) 41) ([], (drop 1 (skip_ws s), false))
+      (cond (eqb (length (skip_ws s)) 0) ([], ([], false)) ([], ([], true)))
+
+-- The value, what is after it, and whether it is a bad URL.
+abbrev pub url_body : Esc → List ℕ → List ℕ × (List ℕ × Bool)
+url_body m [] = (pending m, ([], false))
+url_body m (c ∷ []) =
+    cond (hexing m c) (pending (more m c), ([], false))
+      (pre (pending m)
+        (cond (skips m c) ([], ([], false))
+          (cond (eqb c 41 || is_ws c) ([], ([], false))
+            (cond (eqb c 34 || eqb c 39 || eqb c 40 || non_printable c) ([], ([], true))
+              (cond (eqb c 92) (fffd, ([], false))
+                (cond (eqb c 0) (fffd, ([], false)) ([ c ], ([], false))))))))
+url_body m (c ∷ (b ∷ r)) =
+    cond (hexing m c) (url_body (more m c) (b ∷ r))
+      (pre (pending m)
+        (cond (skips m c) (url_body (after_skip m c) (b ∷ r))
+          (cond (eqb c 41) ([], (b ∷ r, false))
+            (cond (is_ws c) (url_end (b ∷ r))
+              (cond (eqb c 34 || eqb c 39 || eqb c 40 || non_printable c) ([], ([], true))
+                (cond (eqb c 92)
+                  (cond (is_newline b) ([], ([], true))
+                    (cond (is_hex b) (url_body (hex 1 (hex_value b)) r) (pre (escaped b) (url_body plain r))))
+                  (cond (eqb c 0) (pre fffd (url_body plain (b ∷ r)))
+                    (pre [ c ] (url_body plain (b ∷ r))))))))))
+
+-- 4.3.15: what is left of a bad URL, up to its `)`, and what is after that. An escape can't end it.
+abbrev pub remnants : List ℕ → List ℕ × List ℕ
+remnants [] = ([], [])
+remnants (c ∷ []) = cond (eqb c 41) ([], []) ([ c ], [])
+remnants (c ∷ (b ∷ r)) =
+    cond (eqb c 41) ([], b ∷ r)
+      (cond (valid_escape c b) (pre (c ∷ [ b ]) (remnants r)) (pre [ c ] (remnants (b ∷ r))))
+
+-- A URL token from just after the whitespace that follows `url(`. A bad URL's value is its text.
+abbrev pub url_token : List ℕ → Tok × List ℕ
+url_token s =
+    cond (url_body plain s).1.1 (bad_url (remnants s).0, (remnants s).1)
+      (url (url_body plain s).0, (url_body plain s).1.0)
+
+-- ---- Whitespace and comments: their text as it is
+
+abbrev pub ws_run : List ℕ → List ℕ × List ℕ
+ws_run [] = ([], [])
+ws_run (c ∷ r) = cond (is_ws c) (pre [ c ] (ws_run r)) ([], c ∷ r)
+
+-- The text of a comment after its `/*`, up to its `*/` or the end, and what is after it.
+abbrev pub comment_body : List ℕ → List ℕ × List ℕ
+comment_body [] = ([], [])
+comment_body (c ∷ []) = ([ c ], [])
+comment_body (c ∷ (b ∷ r)) = cond (eqb c 42 && eqb b 47) ([], r) (pre [ c ] (comment_body (b ∷ r)))
+
+-- ---- Numbers (4.3.12)
+
+abbrev pub digits_from : ℕ → List ℕ → ℕ × List ℕ
+digits_from v [] = (v, [])
+digits_from v (c ∷ r) = cond (is_digit c) (digits_from (v * 10 + (c - 48)) r) (v, c ∷ r)
+
+abbrev pub signed : List ℕ → Bool
+signed s = eqb (at s 0) 43 || eqb (at s 0) 45
+
+abbrev pub unsigned : List ℕ → List ℕ
+unsigned s = cond (signed s) (drop 1 s) s
+
+-- After the integer part
+abbrev pub has_fraction : List ℕ → Bool
+has_fraction s = eqb (at s 0) 46 && is_digit (at s 1)
+
+abbrev pub after_fraction : List ℕ → List ℕ
+after_fraction s = cond (has_fraction s) (digits_from 0 (drop 1 s)).1 s
+
+abbrev pub has_exponent : List ℕ → Bool
+has_exponent s =
+    (eqb (at s 0) 101 || eqb (at s 0) 69)
+    && (is_digit (at s 1) || ((eqb (at s 1) 43 || eqb (at s 1) 45) && is_digit (at s 2)))
+
+abbrev pub after_exponent : List ℕ → List ℕ
+after_exponent s = cond (has_exponent s) (digits_from 0 (drop (cond (is_digit (at s 1)) 1 2) s)).1 s
+
+-- A value held at 2147483648, which is past every `i32`
+abbrev pub cap : ℕ → ℕ
+cap v = cond (leb v 2147483648) v 2147483648
+
+-- The integer part, held by an `i32` as the crate holds it: the nearest value in its range.
+abbrev pub clamped : Bool → ℕ → ℤ
+clamped negative v = cond negative (cond (leb v 2147483648) (neg_ℤ (pos v)) (neg_ℤ (pos 2147483648)))
+    (cond (leb v 2147483647) (pos v) (pos 2147483647))
+
+-- The integer value of a number: none if it has a fraction or an exponent.
+abbrev pub int_value : List ℕ → Option ℤ
+int_value s =
+    cond (has_fraction (digits_from 0 (unsigned s)).1
+          || has_exponent (after_fraction (digits_from 0 (unsigned s)).1))
+      None (Some (clamped (eqb (at s 0) 45) (digits_from 0 (unsigned s)).0))
+
+-- What is after a number
+abbrev pub number_end : List ℕ → List ℕ
+number_end s = after_exponent (after_fraction (digits_from 0 (unsigned s)).1)
+
+-- 4.3.3: a number, a percentage or a dimension
+abbrev pub numeric : List ℕ → Tok × List ℕ
+numeric s =
+    cond (starts_ident (number_end s))
+      (dimension (signed s) (int_value s) (name plain (number_end s)).0, (name plain (number_end s)).1)
+      (cond (eqb (at (number_end s) 0) 37) (percentage (signed s) (int_value s), drop 1 (number_end s))
+        (number (signed s) (int_value s), number_end s))
+
+-- ---- Idents, functions and URLs (4.3.4)
+
+abbrev pub lower : ℕ → ℕ
+lower c = cond (leb 65 c && leb c 90) (c + 32) c
+
+abbrev pub is_url_name : List ℕ → Bool
+is_url_name [] = false
+is_url_name (a ∷ []) = false
+is_url_name (a ∷ (b ∷ [])) = false
+is_url_name (a ∷ (b ∷ (c ∷ []))) = eqb (lower a) 117 && eqb (lower b) 114 && eqb (lower c) 108
+is_url_name (a ∷ (b ∷ (c ∷ (d ∷ _)))) = false
+
+-- After `url(`: a function if a quote follows the whitespace, which is left for the next token; else a URL.
+abbrev pub url_or_function : List ℕ → List ℕ → Tok × List ℕ
+url_or_function v s =
+    cond (eqb (at (skip_ws s) 0) 34 || eqb (at (skip_ws s) 0) 39) (function v, s) (url_token (skip_ws s))
+
+abbrev pub ident_like : List ℕ → Tok × List ℕ
+ident_like s =
+    cond (is_url_name (name plain s).0 && eqb (at (name plain s).1 0) 40)
+      (url_or_function (name plain s).0 (drop 1 (name plain s).1))
+      (cond (eqb (at (name plain s).1 0) 40) (function (name plain s).0, drop 1 (name plain s).1)
+        (ident (name plain s).0, (name plain s).1))
+
+-- ---- One token (4.3.1)
+
+abbrev pub string_token : ℕ → List ℕ → Tok × List ℕ
+string_token q s =
+    cond (string_body q plain s).1.1 (bad_string (string_body q plain s).0, (string_body q plain s).1.0)
+      (quoted (string_body q plain s).0, (string_body q plain s).1.0)
+
+-- `c`, or `t` if `=` follows
+abbrev pub match_or : ℕ → Tok → List ℕ → Tok × List ℕ
+match_or c t r = cond (eqb (at r 0) 61) (t, drop 1 r) (delim c, r)
+
+abbrev pub hash_token : List ℕ → Tok × List ℕ
+hash_token r =
+    cond (is_name (at r 0) || valid_escape (at r 0) (at r 1))
+      (cond (starts_ident r) (id_hash (name plain r).0) (hash (name plain r).0), (name plain r).1)
+      (delim 35, r)
+
+abbrev pub token_at : ℕ → List ℕ → Tok × List ℕ
+token_at c r =
+    cond (is_ws c) (white_space (ws_run (c ∷ r)).0, (ws_run (c ∷ r)).1)
+    (cond (eqb c 34 || eqb c 39) (string_token c r)
+    (cond (eqb c 35) (hash_token r)
+    (cond (eqb c 36) (match_or 36 suffix_match r)
+    (cond (eqb c 40) (paren_block, r)
+    (cond (eqb c 41) (close_paren, r)
+    (cond (eqb c 42) (match_or 42 substring_match r)
+    (cond (eqb c 43) (cond (starts_number (c ∷ r)) (numeric (c ∷ r)) (delim 43, r))
+    (cond (eqb c 44) (comma, r)
+    (cond (eqb c 45)
+      (cond (starts_number (c ∷ r)) (numeric (c ∷ r))
+        (cond (eqb (at r 0) 45 && eqb (at r 1) 62) (cdc, drop 2 r)
+          (cond (starts_ident (c ∷ r)) (ident_like (c ∷ r)) (delim 45, r))))
+    (cond (eqb c 46) (cond (starts_number (c ∷ r)) (numeric (c ∷ r)) (delim 46, r))
+    (cond (eqb c 47) (cond (eqb (at r 0) 42) (comment (comment_body (drop 1 r)).0, (comment_body (drop 1 r)).1)
+      (delim 47, r))
+    (cond (eqb c 58) (colon, r)
+    (cond (eqb c 59) (semicolon, r)
+    (cond (eqb c 60) (cond (eqb (at r 0) 33 && eqb (at r 1) 45 && eqb (at r 2) 45) (cdo, drop 3 r) (delim 60, r))
+    (cond (eqb c 64)
+      (cond (starts_ident r) (at_keyword (name plain r).0, (name plain r).1) (delim 64, r))
+    (cond (eqb c 91) (square_block, r)
+    (cond (eqb c 92) (cond (valid_escape c (at r 0)) (ident_like (c ∷ r)) (delim 92, r))
+    (cond (eqb c 93) (close_square, r)
+    (cond (eqb c 94) (match_or 94 prefix_match r)
+    (cond (eqb c 123) (curly_block, r)
+    (cond (eqb c 124) (match_or 124 dash_match r)
+    (cond (eqb c 125) (close_curly, r)
+    (cond (eqb c 126) (match_or 126 include_match r)
+    (cond (is_digit c) (numeric (c ∷ r))
+    (cond (is_name_start c) (ident_like (c ∷ r))
+      (delim c, r))))))))))))))))))))))))))
+
+-- The next token of a text, and what is after it; none at the end.
+abbrev pub token : List ℕ → Option (Tok × List ℕ)
+token [] = None
+token (c ∷ r) = Some (token_at c r)
+
+-- ---- The kind of a token of the code
+
+abbrev pub shape : Token → Tok
+shape (Ident v) = ident v
+shape (AtKeyword v) = at_keyword v
+shape (Hash v) = hash v
+shape (IDHash v) = id_hash v
+shape (QuotedString v) = quoted v
+shape (UnquotedUrl v) = url v
+shape (Delim c) = delim c
+shape (Number b n) = number b n
+shape (Percentage b n) = percentage b n
+shape (Dimension b n u) = dimension b n u
+shape (WhiteSpace v) = white_space v
+shape (Comment v) = comment v
+shape Colon = colon
+shape Semicolon = semicolon
+shape Comma = comma
+shape IncludeMatch = include_match
+shape DashMatch = dash_match
+shape PrefixMatch = prefix_match
+shape SuffixMatch = suffix_match
+shape SubstringMatch = substring_match
+shape CDO = cdo
+shape CDC = cdc
+shape (Function v) = function v
+shape ParenthesisBlock = paren_block
+shape SquareBracketBlock = square_block
+shape CurlyBracketBlock = curly_block
+shape (BadUrl v) = bad_url v
+shape (BadString v) = bad_string v
+shape CloseParenthesis = close_paren
+shape CloseSquareBracket = close_square
+shape CloseCurlyBracket = close_curly
+
+-- What whitespace leaves is what skipping it leaves.
+pub ws_skip : (s : List ℕ) → (ws_run s).1 ≡ skip_ws s
+ws_skip [] = refl
+ws_skip (c ∷ r) = go (is_ws c) refl (ws_skip r)
+  where
+    go : (b : Bool) → is_ws c ≡ b → (ws_run r).1 ≡ skip_ws r → (ws_run (c ∷ r)).1 ≡ skip_ws (c ∷ r)
+    go true e ih = rw e ih
+    go false e ih = rw e refl
+
+-- ---- Bytes that are ASCII
+
+pub ws_ascii : (c : ℕ) → is_ws c ≡ true → c < 128
+unfolding is_ws is_newline
+ws_ascii c h = grind (h)
+
+pub hex_ascii : (c : ℕ) → is_hex c ≡ true → c < 128
+unfolding is_hex is_digit
+hex_ascii c h = grind (h)
+
+pub newline_ascii : (c : ℕ) → is_newline c ≡ true → c < 128
+unfolding is_newline
+newline_ascii c h = grind (h)
+
+pub ws92 : is_ws 92 ≡ false
+unfolding is_ws is_newline
+ws92 = refl
+
+pub ws0 : is_ws 0 ≡ false
+unfolding is_ws is_newline
+ws0 = refl
+
+pub np92 : non_printable 92 ≡ false
+unfolding non_printable
+np92 = refl
+
+pub np0 : non_printable 0 ≡ false
+unfolding non_printable
+np0 = refl
+
+pub escape_valid : (b : ℕ) → is_newline b ≡ false → valid_escape 92 b ≡ true
+unfolding valid_escape
+escape_valid b h = rw h refl
+
+pub bad_ascii : (c : ℕ) → (eqb c 34 || eqb c 39 || eqb c 40 || non_printable c) ≡ true → c < 128
+unfolding non_printable
+bad_ascii c h = grind (h)
+
+pub digit_ascii : (c : ℕ) → is_digit c ≡ true → (48 ≤ c) × (c - 48 < 10) × (c < 128)
+unfolding is_digit
+digit_ascii c h = grind (h)
+
+pub cap_step : (x d : ℕ) → cap (cap x * 10 + d) ≡ cap (x * 10 + d)
+cap_step x d = grind
+
+pub cap_le : (x : ℕ) → cap x ≤ 2147483648
+cap_le x = grind
+
+pub hex_small : (c : ℕ) → is_hex c ≡ true → hex_value c < 16
+unfolding is_hex is_digit
+hex_small c h = grind (h)
+
+pub ws13 : is_ws 13 ≡ true
+unfolding is_ws is_newline
+ws13 = refl
+
+-- A byte that is no part of a name starts a character, or is no byte.
+pub name_or_first : (c : ℕ) → is_name c ≡ false → c / 64 ≡ 2 → ⊥
+unfolding is_name is_name_start is_letter is_digit
+name_or_first c h two = absurd (grind (h, two))
+
+pub escape_newline : (b : ℕ) → is_newline b ≡ true → valid_escape 92 b ≡ false
+unfolding valid_escape
+escape_newline b h = rw h refl
+
+pub escape_other : (c b : ℕ) → (c ≡ 92 → ⊥) → valid_escape c b ≡ false
+unfolding valid_escape
+escape_other c b h = grind (h)
+
+pub and_false : (x : Bool) → (x && false) ≡ false
+and_false true = refl
+and_false false = refl
+
+-- ---- The code point of an escape
+
+pub escape_scalar : (v : ℕ) → (v ≡ 0 → ⊥) → IsScalar v → escape_value v ≡ encode v
+escape_scalar v nz sc =
+    let b : (eqb v 0 || (leb 55296 v && leb v 57343) || ltb 1114111 v) ≡ false =
+        elim sc [ inl lo ↦ grind (nz, lo) | inr hi ↦ grind (nz, hi.0, hi.1) ] in
+    rw b refl
+
+pub escape_bad : (v : ℕ) → (IsScalar v → ⊥) → escape_value v ≡ fffd
+escape_bad v no_scalar =
+    let lo : (v < 55296) ⊎ (55296 ≤ v) = omega in
+    let b : (eqb v 0 || (leb 55296 v && leb v 57343) || ltb 1114111 v) ≡ true =
+        elim lo [
+          inl l ↦ absurd (no_scalar (inl l))
+        | inr l ↦
+            let mid : (v ≤ 57343) ⊎ ((57344 ≤ v) × (v < 1114112)) ⊎ (1114112 ≤ v) = omega in
+            elim mid [
+              inl m ↦ grind (l, m)
+            | inr m ↦ elim m [ inl n ↦ absurd (no_scalar (inr n)) | inr n ↦ grind (n) ]
+            ]
+        ] in
+    rw b refl
+
+-- ---- One step of the readers of whitespace and comments
+
+pub ws_more : (t : List ℕ) (f i : ℕ) → f ≤ i → i < length t → is_ws (get_or t i 256) ≡ true
+    → pre (between t f i) (ws_run (drop i t)) ≡ pre (between t f (suc i)) (ws_run (drop (suc i) t))
+ws_more t f i le lt w =
+    rw (drop_step t i lt, w, pre_pre, between_step t f i le lt) refl
+
+pub ws_stop : (t : List ℕ) (i : ℕ) → (length t ≤ i ⊎ ((i < length t) × (is_ws (get_or t i 256) ≡ false)))
+    → ws_run (drop i t) ≡ ([], drop i t)
+ws_stop t i (inl le) = rw (drop_end t i le) refl
+ws_stop t i (inr out) = rw (drop_step t i out.0, out.1) refl
+
+pub comment_more : (t : List ℕ) (f i : ℕ) → f ≤ i → i < length t
+    → ((eqb (get_or t i 256) 42 && eqb (get_or t (suc i) 256) 47) ≡ false)
+    → pre (between t f i) (comment_body (drop i t)) ≡ pre (between t f (suc i)) (comment_body (drop (suc i) t))
+comment_more t f i le lt notend =
+    let cases : (suc i < length t) ⊎ (length t ≤ suc i) = omega in
+    elim cases [
+      inl l2 ↦ rw (drop_step2 t i l2, drop_step t (suc i) l2, notend, pre_pre, between_step t f i le lt) refl
+    | inr l2 ↦ rw (drop_step t i lt, drop_end t (suc i) l2, between_step t f i le lt, append-nil) refl
+    ]
+
+pub comment_stop : (t : List ℕ) (i : ℕ) → suc i < length t → get_or t i 256 ≡ 42 → get_or t (suc i) 256 ≡ 47
+    → comment_body (drop i t) ≡ ([], drop (suc (suc i)) t)
+comment_stop t i lt a b = rw (drop_step2 t i lt, a, b) refl
+
+pub comment_end : (t : List ℕ) (i : ℕ) → length t ≤ i → comment_body (drop i t) ≡ ([], drop i t)
+comment_end t i le = rw (drop_end t i le) refl
+
+pub ws_done : (t : List ℕ) (f i : ℕ) → ws_run (drop f t) ≡ pre (between t f i) (ws_run (drop i t))
+    → (length t ≤ i ⊎ ((i < length t) × (is_ws (get_or t i 256) ≡ false)))
+    → ws_run (drop f t) ≡ (between t f i, drop i t)
+ws_done t f i inv out = inv ∙ rw (ws_stop t i out, append-nil) refl
+
+pub comment_done : (t : List ℕ) (f i : ℕ) → comment_body (drop f t) ≡ pre (between t f i) (comment_body (drop i t))
+    → comment_body (drop i t) ≡ ([], drop (suc (suc i)) t)
+    → comment_body (drop f t) ≡ (between t f i, drop (suc (suc i)) t)
+comment_done t f i inv stop = inv ∙ rw (stop, append-nil) refl
+
+pub comment_done_end : (t : List ℕ) (f i : ℕ)
+    → comment_body (drop f t) ≡ pre (between t f i) (comment_body (drop i t)) → length t ≤ i
+    → comment_body (drop f t) ≡ (between t f i, drop i t)
+comment_done_end t f i inv le = inv ∙ rw (comment_end t i le, append-nil) refl

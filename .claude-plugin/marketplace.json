@@ -1,0 +1,15 @@
+{
+  "name": "cssparser-rattle",
+  "owner": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "description": "Use cssparser-rattle, a CSS tokenizer for Rattle after the Rust crate cssparser, proved to follow CSS Syntax Level 3 for every text with ranges that cover it, and serialize_identifier, serialize_name, serialize_string and to_css, proved to write what is read back as the same value.",
+  "plugins": [
+    {
+      "name": "cssparser-rattle",
+      "source": "./",
+      "description": "Use cssparser-rattle, a CSS tokenizer for Rattle after the Rust crate cssparser, proved to follow CSS Syntax Level 3 for every text with ranges that cover it, and serialize_identifier, serialize_name, serialize_string and to_css, proved to write what is read back as the same value."
+    }
+  ]
+}

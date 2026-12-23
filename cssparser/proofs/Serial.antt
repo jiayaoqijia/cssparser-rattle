@@ -1,0 +1,173 @@
+-- Copyright 2026 The cssparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Answers for the serializers.
+from RattleGenerated.Prelude use ThisTarget
+mod Serial ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Text.Str use test_in
+from Rattle.core.specs.Text.Str use IsBoundary, between, is_utf8
+from Rattle.cssparser.crate.needs use
+    serializer-literal-returns-then-mode-eq0-goal, serializer-write_from-scan-init-goal,
+    serializer-write_from-returns-then-i-len-goal, serializer-write_from-scan-preserved-goal,
+    serializer-write_from-flush-2-requires-goal, serializer-write_from-scan-preserved-2-goal,
+    serializer-ident_rest-hex_escape-requires-goal, serializer-ident_rest-write_from-requires-goal,
+    serializer-ident_rest-returns-then-is_digit-goal, serializer-serialize_identifier-write_from-requires-goal,
+    serializer-serialize_identifier-ident_rest-requires-goal, serializer-push_decimal-returns-goal,
+    serializer-push_unit-write_from-requires-goal
+from Rattle.cssparser.specs.Text use between_empty, boundary_ascii, get_or_drop, step_ascii
+from Rattle.cssparser.specs.Tokens use is_digit, is_letter
+from Rattle.cssparser.specs.Write use
+    between_all, decimal, decimal_small, decimal_step, each, hex_esc, ident_rest, lit_ascii, literal, wf_esc, wf_lit,
+    write_byte, write_name
+from RattleGenerated.Prelude use
+    Bool, List, [], cond, drop, eqb, false, length, true, ℕ, ◌++◌, ◌+◌, ◌%◌, ◌/◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌
+from native.List use drop-drop, get_or
+from std.List use append_assoc
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- ---- Lemmas
+
+pub ir_step : (t : List ℕ) (from b : ℕ) → get_or t from 256 ≡ b → is_digit b ≡ true
+    → ident_rest (drop from t) ≡ hex_esc b ++ write_name (drop (from + 1) t)
+ir_step t from b e d = rw (get_or_drop t from, e, d, drop-drop 1 from t) refl
+
+-- ---- Answers
+
+pub serializer-literal-returns-then-mode-eq0 {𝓁} : serializer-literal-returns-then-mode-eq0-goal {𝓁}
+unfolding is_letter
+serializer-literal-returns-then-mode-eq0 known = grind_qf (known.is_digit.ensures.value)
+
+pub serializer-write_from-scan-init {𝓁} : serializer-write_from-scan-init-goal {𝓁}
+serializer-write_from-scan-init known =
+    (known.as_bytes-s.ensures.same, test_in known.as_bytes-s.ensures.is_utf8, omega, omega, known.requires.0,
+     known.requires.1, rw (between_empty known.args.v.now known.args.from) refl)
+
+pub serializer-write_from-returns-then-i-len {𝓁} : serializer-write_from-returns-then-i-len-goal {𝓁}
+serializer-write_from-returns-then-i-len known =
+    let inv = known.scan.invariant in
+    let ln : known.scan.i ≡ length known.args.v.now =
+        grind (known.len.ensures.value, known.if-i-len.is, inv.0, inv.4) in
+    known.flush.ensures.value ∙ inv.6
+      ∙ ap (λ k. known.args.out.old ++ each (write_byte known.args.mode) (between known.args.v.now known.args.from k)) ln
+      ∙ ap (λ x. known.args.out.old ++ each (write_byte known.args.mode) x) (between_all known.args.v.now known.args.from)
+
+pub serializer-write_from-scan-preserved {𝓁} : serializer-write_from-scan-preserved-goal {𝓁}
+serializer-write_from-scan-preserved known =
+    let inv = known.scan.invariant in
+    let v = known.args.v.now in
+    let i = known.scan.i in
+    let lt : i < length v = grind (known.len.ensures.value, known.if-i-len.is, inv.0) in
+    let bv : known.byte_at-b.result ≡ get_or v i 256 = known.byte_at-b.ensures.value ∙ ap (λ x. get_or x i 256) inv.0 in
+    let l : literal known.args.mode (get_or v i 256) ≡ true =
+        subst (λ x. literal known.args.mode x ≡ true) bv (sym known.literal.ensures.value ∙ known.if-literal.is) in
+    let next : suc i ≡ known.i.result = omega (known.i.is) in
+    (inv.0, inv.1, inv.2, omega (inv.3, known.i.is), omega (lt, known.i.is), inv.5,
+     subst (λ k. known.scan.out ++ between v known.scan.start k
+                ≡ known.args.out.old ++ each (write_byte known.args.mode) (between v known.args.from k)) next
+       (wf_lit v known.scan.out known.args.out.old known.args.mode known.args.from known.scan.start i inv.2 inv.3 lt l
+          inv.6))
+
+pub serializer-write_from-flush-2-requires {𝓁} : serializer-write_from-flush-2-requires-goal {𝓁}
+serializer-write_from-flush-2-requires known =
+    let inv = known.scan.invariant in
+    let v = known.args.v.now in
+    let i = known.scan.i in
+    let lt : i < length v = grind (known.len.ensures.value, known.if-i-len.is, inv.0) in
+    let bv : known.byte_at-b.result ≡ get_or v i 256 = known.byte_at-b.ensures.value ∙ ap (λ x. get_or x i 256) inv.0 in
+    let small : known.byte_at-b.result < 128 =
+        lit_ascii known.args.mode known.byte_at-b.result known.requires.2
+          (sym known.literal.ensures.value ∙ known.if-literal.is) in
+    (inv.3, inv.4, inv.5, boundary_ascii v i inv.4 (λ _. rw (sym bv) small))
+
+pub serializer-write_from-scan-preserved-2 {𝓁} : serializer-write_from-scan-preserved-2-goal {𝓁}
+serializer-write_from-scan-preserved-2 known =
+    let inv = known.scan.invariant in
+    let v = known.args.v.now in
+    let i = known.scan.i in
+    let lt : i < length v = grind (known.len.ensures.value, known.if-i-len.is, inv.0) in
+    let bv : known.byte_at-b.result ≡ get_or v i 256 = known.byte_at-b.ensures.value ∙ ap (λ x. get_or x i 256) inv.0 in
+    let small : known.byte_at-b.result < 128 =
+        lit_ascii known.args.mode known.byte_at-b.result known.requires.2
+          (sym known.literal.ensures.value ∙ known.if-literal.is) in
+    let st = step_ascii v i known.byte_at-b.result known.i.result known.i.is inv.1 (sym bv) small in
+    let next : suc i ≡ known.i.result = omega (known.i.is) in
+    let out_is : known.borrow-push_escaped.new
+        ≡ (known.scan.out ++ between v known.scan.start i) ++ write_byte known.args.mode (get_or v i 256) =
+        known.push_escaped.ensures.value ∙ ap (λ x. x ++ write_byte known.args.mode known.byte_at-b.result) known.flush-2.ensures.value
+          ∙ ap (λ b. (known.scan.out ++ between v known.scan.start i) ++ write_byte known.args.mode b) bv in
+    (inv.0, inv.1, omega (inv.2, inv.3, known.i.is), omega, st.0, st.1,
+     subst (λ k. known.borrow-push_escaped.new ++ between v k k
+                ≡ known.args.out.old ++ each (write_byte known.args.mode) (between v known.args.from k)) next
+       (ap (λ o. o ++ between v (suc i) (suc i)) out_is
+          ∙ wf_esc v known.scan.out known.args.out.old known.args.mode known.args.from known.scan.start i inv.2 inv.3 lt
+              inv.6))
+
+pub serializer-ident_rest-hex_escape-requires {𝓁} : serializer-ident_rest-hex_escape-requires-goal {𝓁}
+unfolding is_digit
+serializer-ident_rest-hex_escape-requires known = grind (known.is_digit.ensures.value, known.if-is_digit.is)
+
+pub serializer-ident_rest-write_from-requires {𝓁} : serializer-ident_rest-write_from-requires-goal {𝓁}
+serializer-ident_rest-write_from-requires known =
+    let v = known.args.value.now in
+    let bv : known.byte_at-b.result ≡ get_or v known.args.from 256 =
+        known.byte_at-b.ensures.value ∙ ap (λ x. get_or x known.args.from 256) known.as_bytes.ensures.same in
+    let small : known.byte_at-b.result < 128 =
+        unfold is_digit in grind (known.is_digit.ensures.value, known.if-is_digit.is) in
+    let st = step_ascii v known.args.from known.byte_at-b.result (known.args.from + 1) refl
+        (test_in known.as_bytes.ensures.is_utf8) (sym bv) small in
+    (st.0, st.1, omega)
+
+pub serializer-ident_rest-returns-then-is_digit {𝓁} : serializer-ident_rest-returns-then-is_digit-goal {𝓁}
+serializer-ident_rest-returns-then-is_digit known =
+    let v = known.args.value.now in
+    let b = known.byte_at-b.result in
+    let bv : b ≡ get_or v known.args.from 256 =
+        known.byte_at-b.ensures.value ∙ ap (λ x. get_or x known.args.from 256) known.as_bytes.ensures.same in
+    let d : is_digit b ≡ true = sym known.is_digit.ensures.value ∙ known.if-is_digit.is in
+    known.write_from.ensures.value
+      ∙ ap (λ x. x ++ each (write_byte 0) (drop (known.args.from + 1) v)) known.hex_escape.ensures.value
+      ∙ append_assoc known.args.dest.old (hex_esc b) (each (write_byte 0) (drop (known.args.from + 1) v))
+      ∙ ap (λ x. known.args.dest.old ++ x) (sym (ir_step v known.args.from b (sym bv) d))
+
+pub serializer-serialize_identifier-write_from-requires {𝓁} : serializer-serialize_identifier-write_from-requires-goal {𝓁}
+serializer-serialize_identifier-write_from-requires known =
+    let v = known.args.value.now in
+    let b1 : get_or v 1 256 ≡ 45 =
+        sym (known.byte_at-then-byte_at-eq45.ensures.value ∙ ap (λ x. get_or x 1 256) known.as_bytes-s.ensures.same)
+          ∙ known.if-byte_at-eq45-then-byte_at-eq45.is in
+    let st = step_ascii v 1 45 2 refl (test_in known.as_bytes-s.ensures.is_utf8) b1 omega in
+    (st.0, st.1, omega)
+
+pub serializer-serialize_identifier-ident_rest-requires {𝓁} : serializer-serialize_identifier-ident_rest-requires-goal {𝓁}
+serializer-serialize_identifier-ident_rest-requires known =
+    let v = known.args.value.now in
+    let b0 : get_or v 0 256 ≡ 45 =
+        sym (known.byte_at-2.ensures.value ∙ ap (λ x. get_or x 0 256) known.as_bytes-s.ensures.same)
+          ∙ known.if-byte_at-eq45-2.is in
+    step_ascii v 0 45 1 refl (test_in known.as_bytes-s.ensures.is_utf8) b0 omega
+
+pub serializer-push_decimal-returns {𝓁} : serializer-push_decimal-returns-goal {𝓁}
+serializer-push_decimal-returns known =
+    let n = known.args.n in
+    elim known.if-n-ge10.branch [
+      inl w ↦
+        known.push_ascii.ensures.value ∙ ap (λ x. x ++ [ 48 + n % 10 ]) (w.out-is ∙ w.push_decimal.ensures.value)
+          ∙ append_assoc known.args.out.old (decimal (n / 10)) [ 48 + n % 10 ]
+          ∙ ap (λ x. known.args.out.old ++ x) (sym (decimal_step n w.if-n-ge10.is))
+    | inr w ↦
+        known.push_ascii.ensures.value ∙ ap (λ x. x ++ [ 48 + n % 10 ]) w.out-is
+          ∙ ap (λ x. known.args.out.old ++ x) (sym (decimal_small n w.if-n-ge10.is))
+    ]
+
+pub serializer-push_unit-write_from-requires {𝓁} : serializer-push_unit-write_from-requires-goal {𝓁}
+serializer-push_unit-write_from-requires known =
+    let v = known.args.unit.now in
+    let b = known.byte_at-first.result in
+    let bv : b ≡ get_or v 0 256 = known.byte_at-first.ensures.value ∙ ap (λ x. get_or x 0 256) known.as_bytes-s.ensures.same in
+    let small : b < 128 =
+        elim known.after-if-first-eq101-2.branch [ inl w ↦ omega (w.if-first-eq101.is) | inr w ↦ omega (w.if-first-eq69.is) ] in
+    let st = step_ascii v 0 b 1 refl (test_in known.as_bytes-s.ensures.is_utf8) (sym bv) small in
+    (st.0, st.1, omega)

@@ -1,0 +1,946 @@
+// Copyright 2026 The cssparser-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The tokenizer: each reader follows one definition of `specs/Tokens.antt`, a byte at a time.
+
+ghost { from native.List use drop, get_or, length, take };
+ghost { from native.Bool use eqb };
+ghost { from Rattle.core.specs.Text.Str use IsBoundary, between };
+use crate::Token;
+
+/// The byte at `i`, or 256 past the end.
+pub(crate) fn byte_at(s: &[u8], i: usize) -> u32
+    ensures { result ≡ get_or s.now i 256 }
+    ensures small { i < length s.now → result < 256 }
+{
+    if i < s.len() { s[i] as u32 } else { 256 }
+}
+
+pub(crate) fn is_ws(c: u32) -> bool
+    ensures { result ≡ specs.is_ws c }
+{
+    c == 32 || c == 9 || c == 10 || c == 12 || c == 13
+}
+
+pub(crate) fn is_newline(c: u32) -> bool
+    ensures { result ≡ specs.is_newline c }
+{
+    c == 10 || c == 12 || c == 13
+}
+
+pub(crate) fn is_digit(c: u32) -> bool
+    ensures { result ≡ specs.is_digit c }
+{
+    c >= 48 && c <= 57
+}
+
+pub(crate) fn is_hex(c: u32) -> bool
+    ensures { result ≡ specs.is_hex c }
+{
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+}
+
+/// The value of a hex digit
+pub(crate) fn hex_value(c: u32) -> u32
+    requires { specs.is_hex c ≡ true }
+    ensures { result ≡ specs.hex_value c }
+    ensures small { result < 16 }
+{
+    if c <= 57 { c - 48 } else if c >= 97 { c - 87 } else { c - 55 }
+}
+
+/// A byte of a name: a letter, a digit, `_`, `-`, NUL (read as U+FFFD), or any byte of a character past ASCII
+pub(crate) fn is_name(c: u32) -> bool
+    ensures { result ≡ specs.is_name c }
+{
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || (c >= 128 && c < 256) || c == 0
+        || (c >= 48 && c <= 57) || c == 45
+}
+
+/// Appends the code point that an escape of value `v` gives.
+pub(crate) fn push_escape(v: u32, out: &mut String)
+    ensures { out.new ≡ out.old ++ specs.escape_value v }
+{
+    if v == 0 {
+        out.push('\u{FFFD}');
+        return;
+    }
+    match char::from_u32(v) {
+        Some(c) => out.push(c),
+        None => out.push('\u{FFFD}'),
+    }
+}
+
+/// Appends what an escape that ends now gives.
+pub(crate) fn push_pending(kind: u32, k: u32, v: u32, out: &mut String)
+    ensures { out.new ≡ out.old ++ specs.pending (specs.esc_of kind k v) }
+{
+    if kind == 1 {
+        push_escape(v, out);
+    }
+}
+
+/// Appends the text from `start` to `end`.
+pub(crate) fn flush(text: &str, start: usize, end: usize, out: &mut String)
+    requires { (start ≤ end) × (end ≤ length text.now) × IsBoundary text.now start × IsBoundary text.now end }
+    ensures { out.new ≡ out.old ++ between text.now start end }
+{
+    out.push_str(&text[start..end]);
+}
+
+/// The whitespace from `from`: its text and where it ends.
+pub(crate) fn read_ws(text: &str, from: usize, out: &mut String) -> usize
+    requires { (from ≤ length text.now) × IsBoundary text.now from }
+    ensures { out.new ≡ out.old ++ (specs.ws_run (drop from text.now)).0 }
+    ensures rest { drop result text.now ≡ (specs.ws_run (drop from text.now)).1 }
+    ensures bound { (from ≤ result) × (result ≤ length text.now) × IsBoundary text.now result }
+{
+    let s = text.as_bytes();
+    let mut i = from;
+    while i < s.len() && is_ws(byte_at(s, i)) {
+        i += 1;
+    }
+    flush(text, from, i, out);
+    i
+}
+
+/// A comment's text after its `/*` at `from`, and where the comment ends.
+pub(crate) fn read_comment(text: &str, from: usize, out: &mut String) -> usize
+    requires { (from ≤ length text.now) × IsBoundary text.now from }
+    ensures { out.new ≡ out.old ++ (specs.comment_body (drop from text.now)).0 }
+    ensures rest { drop result text.now ≡ (specs.comment_body (drop from text.now)).1 }
+    ensures bound { (from ≤ result) × (result ≤ length text.now) × IsBoundary text.now result }
+{
+    let s = text.as_bytes();
+    let mut i = from;
+    while i < s.len() {
+        if byte_at(s, i) == 42 && byte_at(s, i + 1) == 47 {
+            flush(text, from, i, out);
+            return i + 2;
+        }
+        i += 1;
+    }
+    flush(text, from, i, out);
+    i
+}
+
+/// A name from `from`: its value with escapes read, and where it ends.
+pub(crate) fn read_name(text: &str, from: usize, out: &mut String) -> usize
+    requires { (from ≤ length text.now) × IsBoundary text.now from }
+    ensures { out.new ≡ out.old ++ (specs.name specs.plain (drop from text.now)).0 }
+    ensures rest { drop result text.now ≡ (specs.name specs.plain (drop from text.now)).1 }
+    ensures bound { (from ≤ result) × (result ≤ length text.now) × IsBoundary text.now result }
+{
+    let s = text.as_bytes();
+    let mut i = from;
+    let mut start = from;
+    let mut kind: u32 = 0;
+    let mut k: u32 = 0;
+    let mut v: u32 = 0;
+    'scan: loop {
+        if i >= s.len() {
+            flush(text, start, i, out);
+            push_pending(kind, k, v, out);
+            return i;
+        }
+        let c = byte_at(s, i);
+        if kind == 1 {
+            if k < 6 {
+                if is_hex(c) {
+                    v = v * 16 + hex_value(c);
+                    k += 1;
+                    i += 1;
+                    start = i;
+                    continue 'scan;
+                }
+            }
+            push_escape(v, out);
+            k = 0;
+            v = 0;
+            if c == 13 {
+                kind = 2;
+                i += 1;
+                start = i;
+                continue 'scan;
+            }
+            kind = 0;
+            if is_ws(c) {
+                i += 1;
+                start = i;
+                continue 'scan;
+            }
+            continue 'scan;
+        }
+        if kind == 2 {
+            kind = 0;
+            if c == 10 {
+                i += 1;
+                start = i;
+                continue 'scan;
+            }
+            continue 'scan;
+        }
+        if c == 0 {
+            flush(text, start, i, out);
+            out.push('\u{FFFD}');
+            i += 1;
+            start = i;
+            continue 'scan;
+        }
+        if is_name(c) {
+            i += 1;
+            continue 'scan;
+        }
+        if c == 92 {
+            if i + 1 == s.len() {
+                flush(text, start, i, out);
+                out.push('\u{FFFD}');
+                i += 1;
+                start = i;
+                continue 'scan;
+            }
+            let b = byte_at(s, i + 1);
+            if !is_newline(b) {
+                flush(text, start, i, out);
+                if is_hex(b) {
+                    kind = 1;
+                    k = 1;
+                    v = hex_value(b);
+                    i += 2;
+                    start = i;
+                    continue 'scan;
+                }
+                if b == 0 {
+                    out.push('\u{FFFD}');
+                    i += 2;
+                    start = i;
+                    continue 'scan;
+                }
+                start = i + 1;
+                i += 2;
+                continue 'scan;
+            }
+        }
+        flush(text, start, i, out);
+        return i;
+    }
+}
+
+/// A string's value from `from`, just after its quote `q`, with escapes read; where it ends, and whether it is a
+/// bad string (one that a newline ends).
+pub(crate) fn read_string(text: &str, from: usize, q: u32, out: &mut String) -> (usize, bool)
+    requires { (from ≤ length text.now) × IsBoundary text.now from × (q < 128) }
+    ensures { out.new ≡ out.old ++ (specs.string_body q specs.plain (drop from text.now)).0 }
+    ensures rest { drop result.0 text.now ≡ (specs.string_body q specs.plain (drop from text.now)).1.0 }
+    ensures bad { result.1 ≡ (specs.string_body q specs.plain (drop from text.now)).1.1 }
+    ensures bound { (from ≤ result.0) × (result.0 ≤ length text.now) × IsBoundary text.now result.0 }
+{
+    let s = text.as_bytes();
+    let mut i = from;
+    let mut start = from;
+    let mut kind: u32 = 0;
+    let mut k: u32 = 0;
+    let mut v: u32 = 0;
+    'scan: loop {
+        if i >= s.len() {
+            flush(text, start, i, out);
+            push_pending(kind, k, v, out);
+            return (i, false);
+        }
+        let c = byte_at(s, i);
+        if kind == 1 {
+            if k < 6 {
+                if is_hex(c) {
+                    v = v * 16 + hex_value(c);
+                    k += 1;
+                    i += 1;
+                    start = i;
+                    continue 'scan;
+                }
+            }
+            push_escape(v, out);
+            k = 0;
+            v = 0;
+            if c == 13 {
+                kind = 2;
+                i += 1;
+                start = i;
+                continue 'scan;
+            }
+            kind = 0;
+            if is_ws(c) {
+                i += 1;
+                start = i;
+                continue 'scan;
+            }
+            continue 'scan;
+        }
+        if kind == 2 {
+            kind = 0;
+            if c == 10 {
+                i += 1;
+                start = i;
+                continue 'scan;
+            }
+            continue 'scan;
+        }
+        if c == q {
+            flush(text, start, i, out);
+            return (i + 1, false);
+        }
+        if is_newline(c) {
+            flush(text, start, i, out);
+            return (i, true);
+        }
+        if c == 92 {
+            if i + 1 == s.len() {
+                flush(text, start, i, out);
+                return (i + 1, false);
+            }
+            let b = byte_at(s, i + 1);
+            flush(text, start, i, out);
+            if is_newline(b) {
+                if b == 13 {
+                    kind = 2;
+                    i += 2;
+                    start = i;
+                    continue 'scan;
+                }
+                i += 2;
+                start = i;
+                continue 'scan;
+            }
+            if is_hex(b) {
+                kind = 1;
+                k = 1;
+                v = hex_value(b);
+                i += 2;
+                start = i;
+                continue 'scan;
+            }
+            if b == 0 {
+                out.push('\u{FFFD}');
+                i += 2;
+                start = i;
+                continue 'scan;
+            }
+            start = i + 1;
+            i += 2;
+            continue 'scan;
+        }
+        if c == 0 {
+            flush(text, start, i, out);
+            out.push('\u{FFFD}');
+            i += 1;
+            start = i;
+            continue 'scan;
+        }
+        i += 1;
+    }
+}
+
+/// Where the whitespace from `from` ends
+pub(crate) fn skip_ws(s: &[u8], from: usize) -> usize
+    requires { from ≤ length s.now }
+    ensures { specs.skip_ws (drop from s.now) ≡ drop result s.now }
+    ensures bound { (from ≤ result) × (result ≤ length s.now) }
+{
+    let mut i = from;
+    while i < s.len() && is_ws(byte_at(s, i)) {
+        i += 1;
+    }
+    i
+}
+
+pub(crate) fn non_printable(c: u32) -> bool
+    ensures { result ≡ specs.non_printable c }
+{
+    (c >= 1 && c <= 8) || c == 11 || (c >= 14 && c <= 31) || c == 127
+}
+
+/// A byte that makes an unquoted URL bad: a quote, `(`, or a control character
+pub(crate) fn bad_in_url(c: u32) -> bool
+    ensures { result ≡ (eqb c 34 || eqb c 39 || eqb c 40 || specs.non_printable c) }
+{
+    c == 34 || c == 39 || c == 40 || non_printable(c)
+}
+
+/// An unquoted URL's value from `from`, with escapes read; where it ends, and whether it is a bad URL.
+pub(crate) fn read_url(text: &str, from: usize, out: &mut String) -> (usize, bool)
+    requires { (from ≤ length text.now) × IsBoundary text.now from }
+    ensures { out.new ≡ out.old ++ (specs.url_body specs.plain (drop from text.now)).0 }
+    ensures rest { drop result.0 text.now ≡ (specs.url_body specs.plain (drop from text.now)).1.0 }
+    ensures bad { result.1 ≡ (specs.url_body specs.plain (drop from text.now)).1.1 }
+    ensures bound { (from ≤ result.0) × (result.0 ≤ length text.now) × IsBoundary text.now result.0 }
+{
+    let s = text.as_bytes();
+    let mut i = from;
+    let mut start = from;
+    let mut kind: u32 = 0;
+    let mut k: u32 = 0;
+    let mut v: u32 = 0;
+    'scan: loop {
+        if i >= s.len() {
+            flush(text, start, i, out);
+            push_pending(kind, k, v, out);
+            return (i, false);
+        }
+        let c = byte_at(s, i);
+        if kind == 1 {
+            if k < 6 {
+                if is_hex(c) {
+                    v = v * 16 + hex_value(c);
+                    k += 1;
+                    i += 1;
+                    start = i;
+                    continue 'scan;
+                }
+            }
+            push_escape(v, out);
+            k = 0;
+            v = 0;
+            if c == 13 {
+                kind = 2;
+                i += 1;
+                start = i;
+                continue 'scan;
+            }
+            kind = 0;
+            if is_ws(c) {
+                i += 1;
+                start = i;
+                continue 'scan;
+            }
+            continue 'scan;
+        }
+        if kind == 2 {
+            kind = 0;
+            if c == 10 {
+                i += 1;
+                start = i;
+                continue 'scan;
+            }
+            continue 'scan;
+        }
+        if c == 41 {
+            flush(text, start, i, out);
+            return (i + 1, false);
+        }
+        if is_ws(c) {
+            flush(text, start, i, out);
+            let j = skip_ws(s, i + 1);
+            let d = byte_at(s, j);
+            if d == 41 {
+                return (j + 1, false);
+            }
+            if j == s.len() {
+                return (j, false);
+            }
+            return (s.len(), true);
+        }
+        if bad_in_url(c) {
+            flush(text, start, i, out);
+            return (s.len(), true);
+        }
+        if c == 92 {
+            if i + 1 == s.len() {
+                flush(text, start, i, out);
+                out.push('\u{FFFD}');
+                i += 1;
+                start = i;
+                continue 'scan;
+            }
+            let b = byte_at(s, i + 1);
+            if is_newline(b) {
+                flush(text, start, i, out);
+                return (s.len(), true);
+            }
+            flush(text, start, i, out);
+            if is_hex(b) {
+                kind = 1;
+                k = 1;
+                v = hex_value(b);
+                i += 2;
+                start = i;
+                continue 'scan;
+            }
+            if b == 0 {
+                out.push('\u{FFFD}');
+                i += 2;
+                start = i;
+                continue 'scan;
+            }
+            start = i + 1;
+            i += 2;
+            continue 'scan;
+        }
+        if c == 0 {
+            flush(text, start, i, out);
+            out.push('\u{FFFD}');
+            i += 1;
+            start = i;
+            continue 'scan;
+        }
+        i += 1;
+    }
+}
+
+/// The text of a bad URL from `from` up to its `)`, which an escape can't end, and where it ends.
+pub(crate) fn read_remnants(text: &str, from: usize, out: &mut String) -> usize
+    requires { (from ≤ length text.now) × IsBoundary text.now from }
+    ensures { out.new ≡ out.old ++ (specs.remnants (drop from text.now)).0 }
+    ensures rest { drop result text.now ≡ (specs.remnants (drop from text.now)).1 }
+    ensures bound { (from ≤ result) × (result ≤ length text.now) × IsBoundary text.now result }
+{
+    let s = text.as_bytes();
+    let mut i = from;
+    while i < s.len() {
+        let c = byte_at(s, i);
+        if c == 41 {
+            flush(text, from, i, out);
+            return i + 1;
+        }
+        if c == 92 {
+            if i + 1 < s.len() {
+                if !is_newline(byte_at(s, i + 1)) {
+                    i += 2;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    flush(text, from, i, out);
+    i
+}
+
+/// `v * 10 + d`, held at 2147483648 once it is past it
+pub(crate) fn cap_add(v: u64, d: u64) -> u64
+    requires { (v ≤ 2147483648) × (d < 10) }
+    ensures { result ≡ specs.cap (v * 10 + d) }
+{
+    let w = v * 10 + d;
+    if w > 2147483648 {
+        return 2147483648;
+    }
+    w
+}
+
+/// The digits from `from`: where they end, and their value held at 2147483648.
+pub(crate) fn read_digits(text: &str, from: usize) -> (usize, u64)
+    requires { (from ≤ length text.now) × IsBoundary text.now from }
+    ensures rest { drop result.0 text.now ≡ (specs.digits_from 0 (drop from text.now)).1 }
+    ensures value { result.1 ≡ specs.cap (specs.digits_from 0 (drop from text.now)).0 }
+    ensures bound { (from ≤ result.0) × (result.0 ≤ length text.now) × IsBoundary text.now result.0 }
+    ensures small { result.1 ≤ 2147483648 }
+{
+    let s = text.as_bytes();
+    let mut i = from;
+    let mut v: u64 = 0;
+    while i < s.len() && is_digit(byte_at(s, i)) {
+        let d = byte_at(s, i) - 48;
+        v = cap_add(v, d as u64);
+        i += 1;
+    }
+    (i, v)
+}
+
+/// Where a number's sign, if any, ends
+pub(crate) fn unsigned_at(text: &str, from: usize) -> usize
+    requires { (from ≤ length text.now) × IsBoundary text.now from }
+    ensures rest { drop result text.now ≡ specs.unsigned (drop from text.now) }
+    ensures bound { (from ≤ result) × (result ≤ length text.now) × IsBoundary text.now result }
+{
+    let c = byte_at(text.as_bytes(), from);
+    if c == 43 || c == 45 {
+        return from + 1;
+    }
+    from
+}
+
+/// Where a fraction from `from` ends, and whether there is one
+pub(crate) fn fraction_at(text: &str, from: usize) -> (usize, bool)
+    requires { (from ≤ length text.now) × IsBoundary text.now from }
+    ensures rest { drop result.0 text.now ≡ specs.after_fraction (drop from text.now) }
+    ensures has { result.1 ≡ specs.has_fraction (drop from text.now) }
+    ensures bound { (from ≤ result.0) × (result.0 ≤ length text.now) × IsBoundary text.now result.0 }
+{
+    let s = text.as_bytes();
+    let c = byte_at(s, from);
+    if c == 46 {
+        let d = byte_at(s, from + 1);
+        if is_digit(d) {
+            let (j, _) = read_digits(text, from + 1);
+            return (j, true);
+        }
+    }
+    (from, false)
+}
+
+/// Where an exponent from `from` ends, and whether there is one
+pub(crate) fn exponent_at(text: &str, from: usize) -> (usize, bool)
+    requires { (from ≤ length text.now) × IsBoundary text.now from }
+    ensures rest { drop result.0 text.now ≡ specs.after_exponent (drop from text.now) }
+    ensures has { result.1 ≡ specs.has_exponent (drop from text.now) }
+    ensures bound { (from ≤ result.0) × (result.0 ≤ length text.now) × IsBoundary text.now result.0 }
+{
+    let s = text.as_bytes();
+    let c = byte_at(s, from);
+    if c == 101 || c == 69 {
+        let d = byte_at(s, from + 1);
+        if is_digit(d) {
+            let (j, _) = read_digits(text, from + 1);
+            return (j, true);
+        }
+        if d == 43 || d == 45 {
+            let e = byte_at(s, from + 2);
+            if is_digit(e) {
+                let (j, _) = read_digits(text, from + 2);
+                return (j, true);
+            }
+        }
+    }
+    (from, false)
+}
+
+/// The integer part as an `i32`: the nearest value in its range
+pub(crate) fn clamp(negative: bool, v: u64) -> i32
+    requires { v ≤ 2147483648 }
+    ensures { result ≡ specs.clamped negative v }
+{
+    if v == 2147483648 {
+        if negative {
+            return -2147483647 - 1;
+        }
+        return 2147483647;
+    }
+    let w = v as i32;
+    if negative {
+        return -w;
+    }
+    w
+}
+
+/// A number from `from`: where it ends, whether it has a sign, and its integer value if it has one.
+pub(crate) fn read_number(text: &str, from: usize) -> (usize, bool, Option<i32>)
+    requires { (from ≤ length text.now) × IsBoundary text.now from }
+    ensures rest { drop result.0 text.now ≡ specs.number_end (drop from text.now) }
+    ensures sign { result.1 ≡ specs.signed (drop from text.now) }
+    ensures value { result.2 ≡ specs.int_value (drop from text.now) }
+    ensures bound { (from ≤ result.0) × (result.0 ≤ length text.now) × IsBoundary text.now result.0 }
+{
+    let c = byte_at(text.as_bytes(), from);
+    let i0 = unsigned_at(text, from);
+    let (i1, v) = read_digits(text, i0);
+    let (i2, f) = fraction_at(text, i1);
+    let (i3, e) = exponent_at(text, i2);
+    let sign = c == 43 || c == 45;
+    if f || e {
+        return (i3, sign, None);
+    }
+    (i3, sign, Some(clamp(c == 45, v)))
+}
+
+/// Whether a name starts at `i` (4.3.9)
+pub(crate) fn starts_ident_at(s: &[u8], i: usize) -> bool
+    requires { i ≤ length s.now }
+    ensures { result ≡ specs.starts_ident (drop i s.now) }
+{
+    let a = byte_at(s, i);
+    let b = byte_at(s, i + 1);
+    if a == 45 {
+        return is_name_start(b) || b == 45 || valid_escape(b, byte_at(s, i + 2));
+    }
+    if is_name_start(a) {
+        return true;
+    }
+    valid_escape(a, b)
+}
+
+/// Whether a number starts at `i` (4.3.10)
+pub(crate) fn starts_number_at(s: &[u8], i: usize) -> bool
+    requires { i ≤ length s.now }
+    ensures { result ≡ specs.starts_number (drop i s.now) }
+{
+    let a = byte_at(s, i);
+    let b = byte_at(s, i + 1);
+    if a == 43 || a == 45 {
+        return is_digit(b) || (b == 46 && is_digit(byte_at(s, i + 2)));
+    }
+    if a == 46 {
+        return is_digit(b);
+    }
+    is_digit(a)
+}
+
+pub(crate) fn is_name_start(c: u32) -> bool
+    ensures { result ≡ specs.is_name_start c }
+{
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || (c >= 128 && c < 256) || c == 0
+}
+
+pub(crate) fn valid_escape(a: u32, b: u32) -> bool
+    ensures { result ≡ specs.valid_escape a b }
+{
+    if a != 92 {
+        return false;
+    }
+    !is_newline(b)
+}
+
+/// A number, percentage or dimension at `from` (4.3.3)
+pub(crate) fn numeric_at(text: &str, from: usize) -> (Token, usize)
+    requires { (from ≤ length text.now) × IsBoundary text.now from }
+    ensures { (specs.shape result.0, drop result.1 text.now) ≡ specs.numeric (drop from text.now) }
+    ensures bound { (from ≤ result.1) × (result.1 ≤ length text.now) × IsBoundary text.now result.1 }
+{
+    let (end, sign, value) = read_number(text, from);
+    let s = text.as_bytes();
+    if starts_ident_at(s, end) {
+        let mut unit = String::new();
+        let j = read_name(text, end, &mut unit);
+        return (Token::Dimension(sign, value, unit), j);
+    }
+    if byte_at(s, end) == 37 {
+        return (Token::Percentage(sign, value), end + 1);
+    }
+    (Token::Number(sign, value), end)
+}
+
+/// Whether a name is `url`, in any case
+pub(crate) fn is_url_name(v: &str) -> bool
+    ensures { result ≡ specs.is_url_name v.now }
+{
+    let b = v.as_bytes();
+    if b.len() != 3 {
+        return false;
+    }
+    let x = byte_at(b, 0);
+    let y = byte_at(b, 1);
+    let z = byte_at(b, 2);
+    (x == 117 || x == 85) && (y == 114 || y == 82) && (z == 108 || z == 76)
+}
+
+/// An unquoted URL from `from`, just after the whitespace that follows `url(`
+pub(crate) fn url_token_at(text: &str, from: usize) -> (Token, usize)
+    requires { (from ≤ length text.now) × IsBoundary text.now from }
+    ensures { (specs.shape result.0, drop result.1 text.now) ≡ specs.url_token (drop from text.now) }
+    ensures bound { (from ≤ result.1) × (result.1 ≤ length text.now) × IsBoundary text.now result.1 }
+{
+    let mut out = String::new();
+    let (end, bad) = read_url(text, from, &mut out);
+    if bad {
+        let mut raw = String::new();
+        let j = read_remnants(text, from, &mut raw);
+        return (Token::BadUrl(raw), j);
+    }
+    (Token::UnquotedUrl(out), end)
+}
+
+/// An ident, a function or a URL at `from` (4.3.4)
+pub(crate) fn ident_like_at(text: &str, from: usize) -> (Token, usize)
+    requires { (from ≤ length text.now) × IsBoundary text.now from }
+    ensures { (specs.shape result.0, drop result.1 text.now) ≡ specs.ident_like (drop from text.now) }
+    ensures bound { (from ≤ result.1) × (result.1 ≤ length text.now) × IsBoundary text.now result.1 }
+{
+    let s = text.as_bytes();
+    let mut v = String::new();
+    let j = read_name(text, from, &mut v);
+    if byte_at(s, j) == 40 {
+        if is_url_name(&v) {
+            let mut gap = String::new();
+            let k = read_ws(text, j + 1, &mut gap);
+            let d = byte_at(s, k);
+            if d == 34 || d == 39 {
+                return (Token::Function(v), j + 1);
+            }
+            return url_token_at(text, k);
+        }
+        return (Token::Function(v), j + 1);
+    }
+    (Token::Ident(v), j)
+}
+
+/// A quoted string after its quote `q` at `from` (4.3.5)
+pub(crate) fn string_at(text: &str, from: usize, q: u32) -> (Token, usize)
+    requires { (from ≤ length text.now) × IsBoundary text.now from × (q < 128) }
+    ensures { (specs.shape result.0, drop result.1 text.now) ≡ specs.string_token q (drop from text.now) }
+    ensures bound { (from ≤ result.1) × (result.1 ≤ length text.now) × IsBoundary text.now result.1 }
+{
+    let mut out = String::new();
+    let (end, bad) = read_string(text, from, q, &mut out);
+    if bad {
+        return (Token::BadString(out), end);
+    }
+    (Token::QuotedString(out), end)
+}
+
+/// After `#` at `from`
+pub(crate) fn hash_at(text: &str, from: usize) -> (Token, usize)
+    requires { (from ≤ length text.now) × IsBoundary text.now from }
+    ensures { (specs.shape result.0, drop result.1 text.now) ≡ specs.hash_token (drop from text.now) }
+    ensures bound { (from ≤ result.1) × (result.1 ≤ length text.now) × IsBoundary text.now result.1 }
+{
+    let s = text.as_bytes();
+    let a = byte_at(s, from);
+    if is_name(a) || valid_escape(a, byte_at(s, from + 1)) {
+        let id = starts_ident_at(s, from);
+        let mut v = String::new();
+        let j = read_name(text, from, &mut v);
+        if id {
+            return (Token::IDHash(v), j);
+        }
+        return (Token::Hash(v), j);
+    }
+    (Token::Delim('#'), from)
+}
+
+/// `t` if `=` is at `from`, else the delimiter `d`
+pub(crate) fn match_at(text: &str, from: usize, d: char, t: Token) -> (Token, usize)
+    requires { (from ≤ length text.now) × IsBoundary text.now from }
+    ensures { (specs.shape result.0, drop result.1 text.now) ≡ specs.match_or d (specs.shape t) (drop from text.now) }
+    ensures bound { (result.1 ≤ length text.now) × IsBoundary text.now result.1 }
+{
+    if byte_at(text.as_bytes(), from) == 61 {
+        return (t, from + 1);
+    }
+    (Token::Delim(d), from)
+}
+
+/// The token at `from`, and where it ends (4.3.1)
+pub(crate) fn token_at(text: &str, from: usize) -> (Token, usize)
+    requires { (from < length text.now) × IsBoundary text.now from }
+    ensures { specs.token (drop from text.now) ≡ Some (specs.shape result.0, drop result.1 text.now) }
+    ensures bound { (result.1 ≤ length text.now) × IsBoundary text.now result.1 }
+{
+    let s = text.as_bytes();
+    let c = byte_at(s, from);
+    let n = from + 1;
+    if is_ws(c) {
+        let mut v = String::new();
+        let j = read_ws(text, from, &mut v);
+        return (Token::WhiteSpace(v), j);
+    }
+    if c == 34 || c == 39 {
+        return string_at(text, n, c);
+    }
+    if c == 35 {
+        return hash_at(text, n);
+    }
+    if c == 36 {
+        return match_at(text, n, '$', Token::SuffixMatch);
+    }
+    if c == 40 {
+        return (Token::ParenthesisBlock, n);
+    }
+    if c == 41 {
+        return (Token::CloseParenthesis, n);
+    }
+    if c == 42 {
+        return match_at(text, n, '*', Token::SubstringMatch);
+    }
+    if c == 43 {
+        if starts_number_at(s, from) {
+            return numeric_at(text, from);
+        }
+        return (Token::Delim('+'), n);
+    }
+    if c == 44 {
+        return (Token::Comma, n);
+    }
+    if c == 45 {
+        if starts_number_at(s, from) {
+            return numeric_at(text, from);
+        }
+        if byte_at(s, n) == 45 && byte_at(s, from + 2) == 62 {
+            return (Token::CDC, from + 3);
+        }
+        if starts_ident_at(s, from) {
+            return ident_like_at(text, from);
+        }
+        return (Token::Delim('-'), n);
+    }
+    if c == 46 {
+        if starts_number_at(s, from) {
+            return numeric_at(text, from);
+        }
+        return (Token::Delim('.'), n);
+    }
+    if c == 47 {
+        if byte_at(s, n) == 42 {
+            let mut v = String::new();
+            let j = read_comment(text, from + 2, &mut v);
+            return (Token::Comment(v), j);
+        }
+        return (Token::Delim('/'), n);
+    }
+    if c == 58 {
+        return (Token::Colon, n);
+    }
+    if c == 59 {
+        return (Token::Semicolon, n);
+    }
+    if c == 60 {
+        if byte_at(s, n) == 33 && byte_at(s, from + 2) == 45 && byte_at(s, from + 3) == 45 {
+            return (Token::CDO, from + 4);
+        }
+        return (Token::Delim('<'), n);
+    }
+    if c == 64 {
+        if starts_ident_at(s, n) {
+            let mut v = String::new();
+            let j = read_name(text, n, &mut v);
+            return (Token::AtKeyword(v), j);
+        }
+        return (Token::Delim('@'), n);
+    }
+    if c == 91 {
+        return (Token::SquareBracketBlock, n);
+    }
+    if c == 92 {
+        if valid_escape(c, byte_at(s, n)) {
+            return ident_like_at(text, from);
+        }
+        return (Token::Delim('\\'), n);
+    }
+    if c == 93 {
+        return (Token::CloseSquareBracket, n);
+    }
+    if c == 94 {
+        return match_at(text, n, '^', Token::PrefixMatch);
+    }
+    if c == 123 {
+        return (Token::CurlyBracketBlock, n);
+    }
+    if c == 124 {
+        return match_at(text, n, '|', Token::DashMatch);
+    }
+    if c == 125 {
+        return (Token::CloseCurlyBracket, n);
+    }
+    if c == 126 {
+        return match_at(text, n, '~', Token::IncludeMatch);
+    }
+    if is_digit(c) {
+        return numeric_at(text, from);
+    }
+    if is_name_start(c) {
+        return ident_like_at(text, from);
+    }
+    (Token::Delim((c as u8) as char), n)
+}
+
+/// Every token of `text`, with where it starts and where it ends
+pub fn tokenize(text: &str) -> Vec<(Token, usize, usize)>
+    ensures kinds { specs.kinds result ≡ specs.tokens text.now }
+    ensures spans { specs.Chain text.now 0 (specs.spans result) (length text.now) }
+{
+    let mut out: Vec<(Token, usize, usize)> = Vec::new();
+    let mut pos: usize = 0;
+    while pos < text.len() {
+        let (tok, end) = token_at(text, pos);
+        out.push((tok, pos, end));
+        pos = end;
+    }
+    out
+}
