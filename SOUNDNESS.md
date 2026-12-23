@@ -42,6 +42,13 @@ So a value, whatever it holds, can't end its string or identifier early and add 
 about one token at a time: what must stand between two tokens written one after the other, so that they don't run
 together, is not proved.
 
+**Blocks end at their own closing bracket.** [`cssparser/specs/Blocks.antt`](cssparser/specs/Blocks.antt) defines,
+over the list of tokens alone, where a block ends: a stack of the open brackets, where a closing bracket ends the block
+on top if it is of its kind and is content otherwise (CSS Syntax 3, 5.4.8). `parse_nested_block` gives its closure a
+parser that starts at the block's content and ends at that bracket (`Inner`), or at the outer parser's end, and then
+the outer parser goes on past it (`AfterBlock`), whatever the closure does. `parse_until_before` leaves the outer
+parser at one of the delimiters or its end (`AfterUntil`), and `try_parse` leaves it as it was when the closure fails.
+
 **They never panic, and always end.** `#![total]` stands at the crate's root, so this holds for every function.
 
 **Every program that Bazel builds here has no undefined behaviour, whatever its input.** Those are the ones in
@@ -56,7 +63,8 @@ lists modules as `unproved` or adds an axiom.
 | Are the tokens, ranges and values those of `cssparser`? | The tests compare them, on texts of every kind of token and random texts |
 | Does `to_css` write what the crate's `ToCss` writes? | The tests, for every token of those texts |
 | Is what `to_css` writes for other kinds than strings and identifiers read back as the same token? | The tests, on the crate's side |
-| Does the `Parser` give the crate's tokens, and move past blocks as it does? | The tests, on random calls of its methods; that it ends and never panics is proved |
+| Does the `Parser` give the crate's tokens, and move past blocks as it does? | The tests, on random calls of its methods, nested blocks included; that it ends and never panics is proved |
+| Which tokens the inner parsers give, and which delimiter `parse_until_before` stops at | The tests; the proofs say only that it is one of the delimiters, or the end |
 | Do two tokens written one after the other read back as those two? | Nothing; only one token at a time is covered |
 | `parse_nested_block`, the `f32` value of a number, colors | Missing |
 | Is it fast? | [Benchmarks](README.md#benchmarks), and nothing is proved |

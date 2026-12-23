@@ -21,8 +21,15 @@
 //!   `o`, `e`, `m`, `k`, `r`, `q`: `expect_colon`, `expect_semicolon`, `expect_comma`, `expect_curly_bracket_block`,
 //!   `expect_parenthesis_block`, `expect_square_bracket_block`, 1 or 0. `z`: `state`, kept; `b`: `reset` to the
 //!   state kept last, or the first. Both give `.`.
+//!   Calls on blocks hold the calls of their closure, which gives an error after a `!` (` !@POS`, the rest left out):
+//!   `(…)` `parse_nested_block`, `[…]` `try_parse` and `<D…>` `parse_until_before` with the delimiters of the hexadecimal digit D
+//!   (1 `;`, 2 `!`, 4 `,`, 8 `{`, added). Each shows its letter, the results of its calls, then the closing letter with
+//!   1 or 0 for its result. `(` is called only after a call that showed a token that opens a block (else `-`); a
+//!   failed `expect_` call shows no token. Inside `(…)`, `z` and `b` keep their own state.
 
-use cssparser::{serialize_identifier, serialize_name, serialize_string, Parser, ToCss, Token};
+use cssparser::{
+    serialize_identifier, serialize_name, serialize_string, Delimiter, Delimiters, ParseError, ParseErrorKind, Parser, ToCss, Token,
+};
 use std::io::Write;
 
 struct Random {
@@ -193,6 +200,9 @@ fn walk(p: &mut Parser<'_>, out: &mut String) {
     }
 }
 
+// Calls on blocks nested past the limit of the crate, on 80 nested blocks
+const DEEP: &[&str] = &["n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))", "n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(n(nxn(n)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))n"];
+
 const OPS: &[u8] = b"nnnnwwccxisfgoemkrqzb";
 
 fn ok(b: bool) -> String {
@@ -206,13 +216,70 @@ fn value(out: &mut String, v: Option<&str>) {
     }
 }
 
-// The calls `ops` on a parser of `t`, and their results
-fn script(t: &str, ops: &[u8]) -> String {
-    let mut p = Parser::new(t);
+// Whether a token opens a block
+fn opens(t: &Token) -> bool {
+    matches!(t, Token::Function(_) | Token::ParenthesisBlock | Token::SquareBracketBlock | Token::CurlyBracketBlock)
+}
+
+// The delimiters of a digit of `<`
+fn delimiters(d: u8) -> Delimiters {
+    let mut out = Delimiter::None;
+    let d = if d <= b'9' { d - b'0' } else { d - b'a' + 10 };
+    if d & 1 != 0 {
+        out = out | Delimiter::Semicolon;
+    }
+    if d & 2 != 0 {
+        out = out | Delimiter::Bang;
+    }
+    if d & 4 != 0 {
+        out = out | Delimiter::Comma;
+    }
+    if d & 8 != 0 {
+        out = out | Delimiter::CurlyBracketBlock;
+    }
+    out
+}
+
+// The end of the inner calls that start at `i`: the index of their closing letter
+fn inner_end(ops: &[u8], mut i: usize) -> usize {
+    let mut depth = 0;
+    while i < ops.len() {
+        match ops[i] {
+            b'(' | b'[' => depth += 1,
+            b'<' => {
+                depth += 1;
+                i += 1;
+            }
+            b')' | b']' | b'>' => {
+                if depth == 0 {
+                    return i;
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    i
+}
+
+type Failure = ParseError<()>;
+
+fn failure() -> Failure {
+    ParseError { kind: ParseErrorKind::Custom(()) }
+}
+
+// The calls `ops` on `p`, and their results. `open` says whether the last call took a token that opens a block, as
+// far as the results show it (a failed `expect_` call shows no token, so it counts as none). `false` if a `!` ended
+// them.
+fn calls(p: &mut Parser<'_>, ops: &[u8], open: &mut bool, out: &mut String) -> bool {
     let mut kept = p.state();
-    let mut out = String::new();
-    for &op in ops {
+    let mut kept_open = *open;
+    let mut i = 0;
+    while i < ops.len() {
+        let op = ops[i];
         let mut r = String::new();
+        let mut was = false;
         match op {
             b'n' | b'w' | b'c' => {
                 let got = match op {
@@ -223,16 +290,24 @@ fn script(t: &str, ops: &[u8]) -> String {
                 match got {
                     Ok(t) => {
                         let t = t.clone();
+                        was = opens(&t);
                         token(&mut r, &t, 0, 0);
                         r = r.trim_start().to_string();
                     }
                     Err(_) => r.push('-'),
                 }
             }
-            b'x' => r = ok(p.is_exhausted()),
+            b'x' => {
+                was = *open;
+                r = ok(p.is_exhausted());
+            }
             b'i' => value(&mut r, p.expect_ident().ok().map(|v| v.to_string()).as_deref()),
             b's' => value(&mut r, p.expect_string().ok().map(|v| v.to_string()).as_deref()),
-            b'f' => value(&mut r, p.expect_function().ok().map(|v| v.to_string()).as_deref()),
+            b'f' => {
+                let got = p.expect_function().ok().map(|v| v.to_string());
+                was = got.is_some();
+                value(&mut r, got.as_deref());
+            }
             b'g' => match p.expect_integer() {
                 Ok(v) => r.push_str(&v.to_string()),
                 Err(_) => r.push('-'),
@@ -240,21 +315,111 @@ fn script(t: &str, ops: &[u8]) -> String {
             b'o' => r = ok(p.expect_colon().is_ok()),
             b'e' => r = ok(p.expect_semicolon().is_ok()),
             b'm' => r = ok(p.expect_comma().is_ok()),
-            b'k' => r = ok(p.expect_curly_bracket_block().is_ok()),
-            b'r' => r = ok(p.expect_parenthesis_block().is_ok()),
-            b'q' => r = ok(p.expect_square_bracket_block().is_ok()),
+            b'k' | b'r' | b'q' => {
+                let got = match op {
+                    b'k' => p.expect_curly_bracket_block().is_ok(),
+                    b'r' => p.expect_parenthesis_block().is_ok(),
+                    _ => p.expect_square_bracket_block().is_ok(),
+                };
+                was = got;
+                r = ok(got);
+            }
             b'z' => {
+                was = *open;
                 kept = p.state();
+                kept_open = *open;
                 r.push('.');
             }
-            _ => {
+            b'b' => {
                 p.reset(&kept);
+                was = kept_open;
                 r.push('.');
             }
+            b'!' => {
+                out.push_str(&format!(" !@{}", p.position().byte_index()));
+                return false;
+            }
+            b'(' | b'[' | b'<' => {
+                let from = if op == b'<' { i + 2 } else { i + 1 };
+                let end = inner_end(ops, from);
+                let inner = &ops[from..end.min(ops.len())];
+                out.push_str(&format!(" {}", std::str::from_utf8(&ops[i..from]).unwrap()));
+                if op == b'(' {
+                    if *open {
+                        let got: Result<(), Failure> = p.parse_nested_block(|q| {
+                            let mut inner_open = false;
+                            if calls(q, inner, &mut inner_open, out) { Ok(()) } else { Err(failure()) }
+                        });
+                        r = ok(got.is_ok());
+                    } else {
+                        r.push('-');
+                    }
+                } else if op == b'[' {
+                    let mut inner_open = *open;
+                    let got: Result<(), Failure> = p.try_parse(|q| {
+                        if calls(q, inner, &mut inner_open, out) { Ok(()) } else { Err(failure()) }
+                    });
+                    if got.is_ok() {
+                        was = inner_open;
+                    } else {
+                        was = *open;
+                    }
+                    r = ok(got.is_ok());
+                } else {
+                    let mut inner_open = *open;
+                    let got: Result<(), Failure> = p.parse_until_before(delimiters(ops[i + 1]), |q| {
+                        if calls(q, inner, &mut inner_open, out) { Ok(()) } else { Err(failure()) }
+                    });
+                    r = ok(got.is_ok());
+                }
+                r.insert(0, match op {
+                    b'(' => ')',
+                    b'[' => ']',
+                    _ => '>',
+                });
+                i = end;
+            }
+            _ => r.push('.'),
         }
+        *open = was;
         out.push_str(&format!(" {r}@{}", p.position().byte_index()));
+        i += 1;
     }
+    true
+}
+
+// The calls `ops` on a parser of `t`, and their results
+fn script(t: &str, ops: &[u8]) -> String {
+    let mut p = Parser::new(t);
+    let mut out = String::new();
+    let mut open = false;
+    calls(&mut p, ops, &mut open, &mut out);
     out
+}
+
+// Random calls, with inner calls up to `depth` deep
+fn random_calls(r: &mut Random, ops: &mut Vec<u8>, n: usize, depth: u32) {
+    for _ in 0..n {
+        let k = r.below(OPS.len() as u64 + 6) as usize;
+        if k < OPS.len() {
+            ops.push(OPS[k]);
+        } else if depth == 0 || k == OPS.len() + 5 {
+            ops.push(if depth < 3 { b'!' } else { b'n' });
+        } else {
+            let open = [b'(', b'(', b'[', b'<', b'<'][k - OPS.len()];
+            ops.push(open);
+            if open == b'<' {
+                ops.push(b"123456789abcdef"[r.below(15) as usize]);
+            }
+            let m = r.below(6) as usize;
+            random_calls(r, ops, m, depth - 1);
+            ops.push(match open {
+                b'(' => b')',
+                b'[' => b']',
+                _ => b'>',
+            });
+        }
+    }
 }
 
 fn main() {
@@ -293,15 +458,21 @@ fn main() {
 
         let n = 1 + r.below(12) as usize;
         let mut ops = Vec::new();
-        for _ in 0..n {
-            ops.push(OPS[r.below(OPS.len() as u64) as usize]);
-        }
+        random_calls(&mut r, &mut ops, n, 3);
         let mut line = String::from("p ");
         hex(&mut line, &t);
         line.push(' ');
         line.push_str(std::str::from_utf8(&ops).unwrap());
         writeln!(file, "{line} :{}", script(&t, &ops)).unwrap();
     }
+    let deep = format!("{}x{}", "(".repeat(80), ")".repeat(80));
+    for ops in DEEP {
+        let mut line = String::from("p ");
+        hex(&mut line, &deep);
+        line.push(' ');
+        line.push_str(ops);
+        writeln!(file, "{line} :{}", script(&deep, ops.as_bytes())).unwrap();
+    }
     file.flush().unwrap();
-    eprintln!("wrote {} cases to {path}", 3 * count);
+    eprintln!("wrote {} cases to {path}", 3 * count + DEEP.len());
 }

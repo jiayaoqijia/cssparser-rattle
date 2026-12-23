@@ -3,61 +3,176 @@
 
 //! A parser over the tokens of a text, after the crate's `Parser`: it gives the tokens one by one, and after a token
 //! that opens a block, the next call moves past that block (CSS Syntax 3, 5.4.8, "consume a simple block").
+//! `parse_nested_block` and `parse_until_before` give a closure an inner parser over a part of the tokens.
 
+use std::marker::Model;
 use crate::tokenizer::tokenize;
 use crate::Token;
 
+ghost { from Rattle.core.specs use MutValue };
+
+/// How deep blocks may be nested for `parse_nested_block`, as in the crate
+pub const NESTED_BLOCK_LIMIT: u32 = 75;
+
+/// The delimiters for `parse_until_before`, which can be joined with `|`
+pub const SEMICOLON: u32 = 1;
+pub const BANG: u32 = 2;
+pub const COMMA: u32 = 4;
+pub const CURLY_BRACKET_BLOCK: u32 = 8;
+
 /// Which block a token opens: 1 for `(` and functions, 2 for `[`, 3 for `{`, else 0
-fn opens(t: &Token) -> u32 {
+fn opens(t: &Token) -> u32
+    ensures { result ≡ specs.opens_of t.now }
+{
     match t {
+        Token::Ident(_) => 0,
+        Token::AtKeyword(_) => 0,
+        Token::Hash(_) => 0,
+        Token::IDHash(_) => 0,
+        Token::QuotedString(_) => 0,
+        Token::UnquotedUrl(_) => 0,
+        Token::Delim(_) => 0,
+        Token::Number(_, _) => 0,
+        Token::Percentage(_, _) => 0,
+        Token::Dimension(_, _, _) => 0,
+        Token::WhiteSpace(_) => 0,
+        Token::Comment(_) => 0,
+        Token::Colon => 0,
+        Token::Semicolon => 0,
+        Token::Comma => 0,
+        Token::IncludeMatch => 0,
+        Token::DashMatch => 0,
+        Token::PrefixMatch => 0,
+        Token::SuffixMatch => 0,
+        Token::SubstringMatch => 0,
+        Token::CDO => 0,
+        Token::CDC => 0,
         Token::Function(_) => 1,
         Token::ParenthesisBlock => 1,
         Token::SquareBracketBlock => 2,
         Token::CurlyBracketBlock => 3,
-        _ => 0,
+        Token::BadUrl(_) => 0,
+        Token::BadString(_) => 0,
+        Token::CloseParenthesis => 0,
+        Token::CloseSquareBracket => 0,
+        Token::CloseCurlyBracket => 0,
     }
 }
 
 /// Which block a token closes, as `opens` counts them
-fn closes(t: &Token) -> u32 {
+fn closes(t: &Token) -> u32
+    ensures { result ≡ specs.closes_of t.now }
+{
     match t {
+        Token::Ident(_) => 0,
+        Token::AtKeyword(_) => 0,
+        Token::Hash(_) => 0,
+        Token::IDHash(_) => 0,
+        Token::QuotedString(_) => 0,
+        Token::UnquotedUrl(_) => 0,
+        Token::Delim(_) => 0,
+        Token::Number(_, _) => 0,
+        Token::Percentage(_, _) => 0,
+        Token::Dimension(_, _, _) => 0,
+        Token::WhiteSpace(_) => 0,
+        Token::Comment(_) => 0,
+        Token::Colon => 0,
+        Token::Semicolon => 0,
+        Token::Comma => 0,
+        Token::IncludeMatch => 0,
+        Token::DashMatch => 0,
+        Token::PrefixMatch => 0,
+        Token::SuffixMatch => 0,
+        Token::SubstringMatch => 0,
+        Token::CDO => 0,
+        Token::CDC => 0,
+        Token::Function(_) => 0,
+        Token::ParenthesisBlock => 0,
+        Token::SquareBracketBlock => 0,
+        Token::CurlyBracketBlock => 0,
+        Token::BadUrl(_) => 0,
+        Token::BadString(_) => 0,
         Token::CloseParenthesis => 1,
         Token::CloseSquareBracket => 2,
         Token::CloseCurlyBracket => 3,
+    }
+}
+
+/// Which delimiter of `parse_until_before` a token is, or 0
+fn delimiter(t: &Token) -> u32
+    ensures { result ≡ specs.delim_of t.now }
+{
+    match t {
+        Token::Semicolon => SEMICOLON,
+        Token::Delim(c) => {
+            if *c == '!' { BANG } else { 0 }
+        }
+        Token::Comma => COMMA,
+        Token::CurlyBracketBlock => CURLY_BRACKET_BLOCK,
         _ => 0,
     }
 }
 
-/// Where the block of kind `kind`, whose content starts at `from`, ends: just after its own closing bracket, or at the
-/// end. Blocks inside it are skipped with their content, and a closing bracket of another kind is content.
-fn block_end(tokens: &Vec<(Token, usize, usize)>, from: usize, kind: u32) -> usize {
+/// One token in a block: whether it closes the block at the bottom of the stack `open`; else `open` takes it (a
+/// closing bracket of the block on top pops it, and one of another kind is content; an opening bracket pushes).
+fn step(open: &mut Vec<u32>, t: &Token) -> bool
+    ensures { (result, open.new) ≡ specs.step_of t.now open.old }
+{
+    let c = closes(t);
+    if c != 0 {
+        let n = open.len();
+        if n > 0 && open[n - 1] == c {
+            if n == 1 {
+                return true;
+            }
+            open.pop();
+        }
+        return false;
+    }
+    let o = opens(t);
+    if o != 0 {
+        open.push(o);
+    }
+    false
+}
+
+/// The closing bracket of the block of kind `kind` whose content starts at `from`, among the tokens before `end`, and
+/// whether there is one; else `end`. A stack keeps the blocks that are open: a closing bracket ends the block on top
+/// if it is of its kind, and is content otherwise.
+fn block_close(tokens: &Vec<(Token, usize, usize)>, from: usize, end: usize, kind: u32) -> (usize, bool)
+    requires { (from ≤ end) × (end ≤ length tokens.now) }
+    ensures { result ≡ specs.block_close tokens.now from end kind }
+    ensures bound { (from ≤ result.0) × (result.0 ≤ end) × (result.1 ≡ true → result.0 < end) }
+{
     let mut open: Vec<u32> = Vec::new();
     open.push(kind);
     let mut i = from;
-    while i < tokens.len() {
-        let t = &tokens[i].0;
-        i += 1;
-        let c = closes(t);
-        let o = opens(t);
-        if c != 0 {
-            let n = open.len();
-            if n > 0 && open[n - 1] == c {
-                open.pop();
-                if open.len() == 0 {
-                    return i;
-                }
-            }
-        } else if o != 0 {
-            open.push(o);
+    while i < end {
+        if step(&mut open, &tokens[i].0) {
+            return (i, true);
         }
+        i += 1;
     }
-    tokens.len()
+    (end, false)
 }
 
-/// The first token from `from` on that isn't a comment, or whitespace too if `spaces`
-fn skip_from(tokens: &Vec<(Token, usize, usize)>, from: usize, spaces: bool) -> usize {
+/// Where the parser goes on after a block that opened just before `from`
+fn after_block(tokens: &Vec<(Token, usize, usize)>, from: usize, end: usize, kind: u32) -> usize
+    requires { (from ≤ end) × (end ≤ length tokens.now) }
+    ensures { result ≡ specs.after_block tokens.now from end kind }
+    ensures bound { (from ≤ result) × (result ≤ end) }
+{
+    let (close, found) = block_close(tokens, from, end, kind);
+    if found { close + 1 } else { end }
+}
+
+/// The first token from `from` on, before `end`, that isn't a comment, or whitespace too if `spaces`
+fn skip_from(tokens: &Vec<(Token, usize, usize)>, from: usize, end: usize, spaces: bool) -> usize
+    requires { (from ≤ end) × (end ≤ length tokens.now) }
+    ensures { (from ≤ result) × (result ≤ end) }
+{
     let mut i = from;
-    while i < tokens.len() {
+    while i < end {
         let skip = match &tokens[i].0 {
             Token::Comment(_) => true,
             Token::WhiteSpace(_) => spaces,
@@ -71,63 +186,133 @@ fn skip_from(tokens: &Vec<(Token, usize, usize)>, from: usize, spaces: bool) -> 
     i
 }
 
-/// Where the parser stands, to go back to with `reset`
-#[derive(Drop)]
-pub struct ParserState {
-    at: usize,
-    pending: u32,
+/// The first token from `from` on, before `end`, that is one of the delimiters `stop`, outside the blocks that open
+/// after `from`; else `end`
+fn until_stop(tokens: &Vec<(Token, usize, usize)>, from: usize, end: usize, stop: u32) -> usize
+    requires { (from ≤ end) × (end ≤ length tokens.now) }
+    ensures { (from ≤ result) × (result ≤ end) }
+    ensures stops { specs.StopsAt tokens.now result end stop }
+{
+    let mut i = from;
+    while i < end {
+        let t = &tokens[i].0;
+        if delimiter(t) & stop != 0 {
+            return i;
+        }
+        let o = opens(t);
+        i = if o != 0 { after_block(tokens, i + 1, end, o) } else { i + 1 };
+    }
+    i
 }
 
-/// The tokens of a text, given one by one.
+/// The tokens of a text, which parsers borrow.
 #[derive(Drop)]
-pub struct Parser {
+pub struct ParserInput {
     tokens: Vec<(Token, usize, usize)>,
-    at: usize,
-    pending: u32,
     length: usize,
 }
 
-impl Parser {
-    pub fn new(text: &str) -> Parser {
-        Parser { tokens: tokenize(text), at: 0, pending: 0, length: text.len() }
+impl Model for ParserInput {
+    ghost Value = { specs.Input };
+    ghost ParserInput = { λ tokens length. (tokens, length) };
+}
+
+impl ParserInput {
+    pub fn new(text: &str) -> ParserInput
+        ensures { specs.kinds result.0 ≡ specs.tokens text.now }
+    {
+        ParserInput { tokens: tokenize(text), length: text.len() }
+    }
+}
+
+/// Where a parser stands, to go back to with `reset`
+#[derive(Drop)]
+pub struct ParserState<'a> {
+    input: &'a ParserInput,
+    at: usize,
+    end: usize,
+    pending: u32,
+    stop: u32,
+    depth: u32,
+    ghost bounded: { (at ≤ end) × (end ≤ length input.now.0) },
+}
+
+impl<'a> Model for ParserState<'a> {
+    ghost Value = { specs.PModel };
+    ghost ParserState = { λ input at end pending stop depth. (input.now, at, end, pending, stop, depth) };
+}
+
+/// The tokens of a text, given one by one. A proof sees the input, where the parser is (`.1`), where its part of
+/// the tokens ends (`.2`), the kind of the block that the last token opened (`.3`, or 0), the delimiters that end its
+/// part (`.4`) and how deep it is in blocks (`.5`).
+#[derive(Drop)]
+pub struct Parser<'a> {
+    input: &'a ParserInput,
+    at: usize,
+    end: usize,
+    pending: u32,
+    stop: u32,
+    depth: u32,
+    ghost bounded: { (at ≤ end) × (end ≤ length input.now.0) },
+}
+
+impl<'a> Model for Parser<'a> {
+    ghost Value = { specs.PModel };
+    ghost Parser = { λ input at end pending stop depth. (input.now, at, end, pending, stop, depth) };
+}
+
+impl<'a> Parser<'a> {
+    pub fn new(input: &'a ParserInput) -> Parser<'a>
+        ensures { result ≡ (input.now, 0, length input.now.0, 0, 0, 0) }
+    {
+        Parser { input: input, at: 0, end: input.tokens.len(), pending: 0, stop: 0, depth: 0 }
     }
 
     /// Moves past a block that the last token opened.
     fn finish_block(&mut self) {
         if self.pending != 0 {
-            self.at = block_end(&self.tokens, self.at, self.pending);
+            self.at = after_block(&self.input.tokens, self.at, self.end, self.pending);
             self.pending = 0;
         }
     }
 
-    fn take(&mut self, spaces: bool, comments: bool) -> Option<&Token> {
+    /// Whether the parser is at the end of its part: its end, or one of its delimiters
+    fn stopped(&self) -> bool
+        ensures { result ≡ false → self.now.1 < self.now.2 }
+    {
+        if self.at >= self.end {
+            return true;
+        }
+        delimiter(&self.input.tokens[self.at].0) & self.stop != 0
+    }
+
+    fn take(&mut self, spaces: bool, comments: bool) -> Option<&'a Token> {
         self.finish_block();
         if comments {
-            self.at = skip_from(&self.tokens, self.at, spaces);
-        } else if spaces {
-            self.at = skip_from(&self.tokens, self.at, true);
+            self.at = skip_from(&self.input.tokens, self.at, self.end, spaces);
         }
-        if self.at >= self.tokens.len() {
+        if self.stopped() {
             return None;
         }
         let k = self.at;
+        let input = self.input;
         self.at = k + 1;
-        self.pending = opens(&self.tokens[k].0);
-        Some(&self.tokens[k].0)
+        self.pending = opens(&input.tokens[k].0);
+        Some(&input.tokens[k].0)
     }
 
     /// The next token, comments and whitespace included; `None` at the end.
-    pub fn next_including_whitespace_and_comments(&mut self) -> Option<&Token> {
+    pub fn next_including_whitespace_and_comments(&mut self) -> Option<&'a Token> {
         self.take(false, false)
     }
 
     /// The next token that isn't a comment; `None` at the end.
-    pub fn next_including_whitespace(&mut self) -> Option<&Token> {
+    pub fn next_including_whitespace(&mut self) -> Option<&'a Token> {
         self.take(false, true)
     }
 
     /// The next token that is neither whitespace nor a comment; `None` at the end.
-    pub fn next(&mut self) -> Option<&Token> {
+    pub fn next(&mut self) -> Option<&'a Token> {
         self.take(true, true)
     }
 
@@ -135,32 +320,160 @@ impl Parser {
     pub fn is_exhausted(&self) -> bool {
         let mut i = self.at;
         if self.pending != 0 {
-            i = block_end(&self.tokens, i, self.pending);
+            i = after_block(&self.input.tokens, i, self.end, self.pending);
         }
-        skip_from(&self.tokens, i, true) >= self.tokens.len()
+        let j = skip_from(&self.input.tokens, i, self.end, true);
+        if j >= self.end {
+            return true;
+        }
+        delimiter(&self.input.tokens[j].0) & self.stop != 0
+    }
+
+    /// Whether only whitespace and comments are left. The parser doesn't move.
+    pub fn expect_exhausted(&self) -> bool {
+        self.is_exhausted()
     }
 
     /// The byte where the next token starts, or the length of the text at the end
     pub fn position(&self) -> usize {
-        if self.at < self.tokens.len() {
-            self.tokens[self.at].1
+        if self.at < self.input.tokens.len() {
+            self.input.tokens[self.at].1
         } else {
-            self.length
+            self.input.length
         }
     }
 
-    pub fn state(&self) -> ParserState {
-        ParserState { at: self.at, pending: self.pending }
+    pub fn state(&self) -> ParserState<'a>
+        ensures { result ≡ self.now }
+    {
+        ParserState {
+            input: self.input,
+            at: self.at,
+            end: self.end,
+            pending: self.pending,
+            stop: self.stop,
+            depth: self.depth,
+        }
     }
 
     /// Goes back to where `state` was taken.
-    pub fn reset(&mut self, state: &ParserState) {
+    pub fn reset(&mut self, state: &ParserState<'a>)
+        ensures { self.new ≡ state.now }
+    {
+        self.input = state.input;
         self.at = state.at;
+        self.end = state.end;
         self.pending = state.pending;
+        self.stop = state.stop;
+        self.depth = state.depth;
+    }
+
+    /// Runs `parse`; if it gives `None`, the parser goes back to where it was.
+    pub fn try_parse<R: Drop, F: FnOnce(&mut Parser<'a>) -> Option<R> + Drop>(&mut self, parse: F) -> Option<R>
+        requires {
+            (p : MutValue specs.PModel) → p.old ≡ self.old → F-FnOnce.pre parse p
+        }
+        ensures { result ≡ None → self.new ≡ self.old }
+        ensures parsed { (r : R) → result ≡ Some r → F-FnOnce.post parse self (Some r) }
+    {
+        let start = self.state();
+        let result = parse(self);
+        if result.is_none() {
+            self.reset(&start);
+        }
+        result
+    }
+
+    /// The inner parser of the block that the last token opened: it starts at the block's content and ends at the
+    /// block's closing bracket, or where this parser ends. `None` if the last token opened no block, or blocks are
+    /// nested too deep.
+    pub fn enter_nested_block(&self) -> Option<Parser<'a>>
+        ensures {
+            elim result [
+                | None ↦ (self.now.3 ≡ 0) ⊎ (75 ≤ self.now.5)
+                | Some inner ↦ specs.Inner self.now inner
+            ]
+        }
+    {
+        if self.pending == 0 || self.depth >= NESTED_BLOCK_LIMIT {
+            return None;
+        }
+        let (close, _) = block_close(&self.input.tokens, self.at, self.end, self.pending);
+        Some(Parser { input: self.input, at: self.at, end: close, pending: 0, stop: 0, depth: self.depth + 1 })
+    }
+
+    /// Runs `parse` on the inner parser of the block that the last token opened (see `enter_nested_block`), which
+    /// has to be left with only whitespace and comments; then this parser goes on after the block. `None` if
+    /// `parse` gives `None` or leaves tokens. Also `None` if the last token opened no block, where the crate
+    /// panics, and the parser doesn't move; and if blocks are nested too deep, where the parser stays at the start
+    /// of the block's content, as in the crate.
+    pub fn parse_nested_block<R: Drop, F: FnOnce(&mut Parser<'a>) -> Option<R> + Drop>(&mut self, parse: F)
+        -> Option<R>
+        requires {
+            (p : MutValue specs.PModel) → specs.Inner self.old p.old → F-FnOnce.pre parse p
+        }
+        ensures { specs.AfterBlock self.old self.new }
+        ensures fails { (self.old.3 ≡ 0) ⊎ (75 ≤ self.old.5) → result ≡ None }
+    {
+        if self.pending == 0 {
+            return None;
+        }
+        if self.depth >= NESTED_BLOCK_LIMIT {
+            self.pending = 0;
+            return None;
+        }
+        let after = after_block(&self.input.tokens, self.at, self.end, self.pending);
+        let result = match self.enter_nested_block() {
+            Some(inner) => {
+                let mut inner = inner;
+                let got = parse(&mut inner);
+                if inner.is_exhausted() { got } else { None }
+            }
+            None => None,
+        };
+        self.at = after;
+        self.pending = 0;
+        result
+    }
+
+    /// Runs `parse` on an inner parser that ends before the first of the delimiters `delimiters` (or of this
+    /// parser's) outside blocks, which has to be left with only whitespace and comments; then this parser goes on at
+    /// that delimiter, or its end.
+    pub fn parse_until_before<R: Drop, F: FnOnce(&mut Parser<'a>) -> Option<R> + Drop>(&mut self, delimiters: u32,
+        parse: F) -> Option<R>
+        requires {
+            (p : MutValue specs.PModel) → specs.Until self.old (bit_or self.old.4 delimiters) p.old
+            → F-FnOnce.pre parse p
+        }
+        ensures { specs.AfterUntil self.old (bit_or self.old.4 delimiters) self.new }
+    {
+        let stop = self.stop | delimiters;
+        let mut inner = Parser {
+            input: self.input,
+            at: self.at,
+            end: self.end,
+            pending: self.pending,
+            stop: stop,
+            depth: self.depth,
+        };
+        let got = parse(&mut inner);
+        let result = if inner.is_exhausted() { got } else { None };
+        let mut from = self.at;
+        if inner.input.tokens.len() == self.input.tokens.len() && self.at <= inner.at && inner.at <= self.end {
+            from = inner.at;
+            if inner.pending != 0 {
+                from = after_block(&self.input.tokens, from, self.end, inner.pending);
+            }
+        } else if self.pending != 0 {
+            from = after_block(&self.input.tokens, from, self.end, self.pending);
+        }
+        self.at = until_stop(&self.input.tokens, from, self.end, stop);
+        self.pending = 0;
+        result
     }
 
     /// The value of the next token if it is an identifier
-    pub fn expect_ident(&mut self) -> Option<&String> {
+    pub fn expect_ident(&mut self) -> Option<&'a String> {
         match self.next() {
             Some(Token::Ident(v)) => Some(v),
             _ => None,
@@ -168,7 +481,7 @@ impl Parser {
     }
 
     /// The value of the next token if it is a quoted string
-    pub fn expect_string(&mut self) -> Option<&String> {
+    pub fn expect_string(&mut self) -> Option<&'a String> {
         match self.next() {
             Some(Token::QuotedString(v)) => Some(v),
             _ => None,
@@ -176,7 +489,7 @@ impl Parser {
     }
 
     /// The name of the next token if it is a function
-    pub fn expect_function(&mut self) -> Option<&String> {
+    pub fn expect_function(&mut self) -> Option<&'a String> {
         match self.next() {
             Some(Token::Function(v)) => Some(v),
             _ => None,
@@ -231,10 +544,5 @@ impl Parser {
             Some(Token::SquareBracketBlock) => true,
             _ => false,
         }
-    }
-
-    /// Whether only whitespace and comments are left. The parser doesn't move.
-    pub fn expect_exhausted(&mut self) -> bool {
-        self.is_exhausted()
     }
 }

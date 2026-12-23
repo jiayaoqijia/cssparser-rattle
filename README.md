@@ -14,7 +14,7 @@
   <a href="#formal-verification"><img src="https://img.shields.io/badge/proofs-machine--checked-brightgreen" alt="proofs: machine-checked" /></a>
   <img src="https://img.shields.io/badge/unsafe-none-brightgreen" alt="unsafe: none" />
   <img src="https://img.shields.io/badge/axioms-none-brightgreen" alt="axioms: none" />
-  <a href="#tests"><img src="https://img.shields.io/badge/tested%20against%20cssparser%200.38.0-300%2C000%20cases-blue" alt="tested against cssparser 0.38.0: 300,000 cases" /></a>
+  <a href="#tests"><img src="https://img.shields.io/badge/tested%20against%20cssparser%200.38.0-300%2C002%20cases-blue" alt="tested against cssparser 0.38.0: 300,002 cases" /></a>
   <a href="#security"><img src="https://img.shields.io/badge/status-research%2C%20unaudited-orange" alt="status: research, unaudited" /></a>
 </p>
 
@@ -46,7 +46,7 @@
 > [!IMPORTANT]
 > **What is proved, what is only tested, and what is missing.** The tokenizer, `Token` with all its kinds, the
 > serializers `serialize_identifier`, `serialize_name`, `serialize_string` and `to_css` (the crate's `ToCss` for
-> tokens), and a `Parser` over the tokens.
+> tokens), and a `Parser` over the tokens, with inner parsers for blocks and for the text before a delimiter.
 >
 > - **Proved**, for every text: `tokenize` gives exactly the tokens of one definition that follows CSS Syntax Level
 >   3's "consume a token" step by step (numbers with sign, fraction and exponent, idents, functions, URLs and bad
@@ -59,21 +59,33 @@
 >   it. So no value can end its string or identifier early and add CSS of its own. The 16 tokens of fixed text
 >   (`:`, `;`, `,`, the matches, CDO, CDC, the brackets) written by `to_css` are read back as themselves, whatever
 >   follows. Every function, the `Parser`'s too, always ends and never panics.
-> - **Only tested**, against `cssparser` 0.38.0 in 300,000 cases: that the tokens, their ranges and values, and what
+>   Blocks, over the list of tokens alone (CSS Syntax 3, 5.4.8): `parse_nested_block` gives its closure an inner
+>   parser that starts at the block's content and ends at the block's own closing bracket (a stack of the open
+>   brackets; a closing bracket of another kind is content), or where the outer parser ends, never past it; then the
+>   outer parser goes on just past that bracket, with its own end and delimiters. `parse_until_before` gives an
+>   inner parser that stops at the given delimiters as well as the outer one's, and the outer parser then goes on
+>   from where it was, never past its end, at one of those delimiters or its end. `try_parse` leaves the parser as it
+>   was when its closure gives `None`. This holds whatever the closure does.
+> - **Only tested**, against `cssparser` 0.38.0 in 300,002 cases: that the tokens, their ranges and values, and what
 >   `to_css` and the three serializers write, are the crate's; the `Parser`: `next`,
 >   `next_including_whitespace`, `next_including_whitespace_and_comments`, `is_exhausted`, `expect_exhausted`,
 >   `position`, `state`, `reset`, `expect_ident`, `expect_string`, `expect_function`, `expect_integer`,
 >   `expect_colon`, `expect_semicolon`, `expect_comma` and the `expect_*_block`s, with how it moves past a block
->   that a token opened. That other kinds of token, written by `to_css`, are read back as the same token.
-> - **Missing**: `parse_nested_block`, `parse_until_before`, `try_parse` (use `state` and `reset`), source
->   locations, `ParserInput` (0.38 has none), the rules and declarations parsers; the `f32` value of a number;
->   colors; `stylesheet_encoding`; `nth`; `unicode-range`; `CowRcStr` (values are owned `String`s).
+>   that a token opened; which tokens the inner parsers of `parse_nested_block`, `parse_until_before` and
+>   `try_parse` give, and where the outer parser goes on. That other kinds of token, written by `to_css`, are read
+>   back as the same token.
+> - **Missing**: `parse_until_after`, `parse_comma_separated`, `set_nested_block_limit`, source locations, the rules
+>   and declarations parsers; the `f32` value of a number; colors; `stylesheet_encoding`; `nth`; `unicode-range`;
+>   `CowRcStr` (values are owned `String`s).
 > - **Limits**: the round trips are proved for one token at a time. What has to stand between two tokens that
 >   `to_css` writes, so that they don't run together (CSS Syntax 3's table of pairs), isn't proved; an identifier is
 >   proved to read back if what follows can't go on with it. A number keeps its sign and its integer value, clamped
 >   to `i32` as in the crate, but no `f32`. So `to_css` gives `false` and writes nothing for a number, percentage or
 >   dimension whose value isn't an integer, and writes a zero with a sign as `+0`. The `Parser`'s methods give
->   `None` or `false` where the crate's give an error.
+>   `None` or `false` where the crate's give an error. A `Parser` borrows a `ParserInput` that holds the tokens, as
+>   in older versions of the crate, so that inner parsers can share them. Where the crate's `parse_nested_block`
+>   panics, after a token that opened no block, this one gives `None`. Past the limit of 75 nested blocks it gives
+>   `None` and stays at the block's content, as the crate does.
 
 `tokenize` reads a whole text into a list of tokens with their byte ranges. Values are the text with its escapes
 read. The serializers append to a `String`.
@@ -102,8 +114,10 @@ assert!(name == "\\31 st\\ item");
 | `serialize_identifier`, `serialize_name`, `serialize_string` and `to_css` write what their definitions say | **Proved** |
 | Every text, written as a string or identifier and read back, is the same token, and the text after it is left as it was | **Proved** |
 | The 16 tokens of fixed text, written and read back, are the same token | **Proved** |
-| The `Parser` gives the crate's tokens and moves past blocks as it does | **Tested** |
-| The tokens, ranges, values and written text are the Rust crate's, in 300,000 cases | **Tested** |
+| The inner parser of a block ends at the block's closing bracket, never past the outer parser's end, and the outer one goes on past that bracket | **Proved** |
+| After `parse_until_before`, the outer parser is at one of the delimiters or its end; after a failed `try_parse`, where it was | **Proved** |
+| The `Parser` and its inner parsers give the crate's tokens and move past blocks as it does | **Tested** |
+| The tokens, ranges, values and written text are the Rust crate's, in 300,002 cases | **Tested** |
 | Tokenizing takes 2 to 9 times as long as in the Rust crate | **Measured**, on one loaded machine |
 
 ## Features
@@ -219,7 +233,11 @@ flowchart LR
 | `serialize_identifier` | `write_identifier value`: as a name, with `--` kept, a lone `-` as `\-`, and a first digit as a hex escape |
 | `serialize_string` | `write_string value`: in double quotes, `"` and `\` escaped, controls as hex escapes |
 | `to_css` | `written dest.old (shape token)`: whether the token is written and the text after it, by `css` for each kind |
-| `Parser` | Tested only; it never panics and always ends |
+| `parse_nested_block` | `AfterBlock self.old self.new`: the outer parser goes on past the block (`after_block`), with its end and delimiters; its closure gets an inner parser with `Inner self.old p.old`: from the block's content to its closing bracket (`block_close`), or the outer end |
+| `enter_nested_block` | `Inner self.now inner`, or `None` if no block is pending or blocks are nested 75 deep |
+| `parse_until_before` | `AfterUntil self.old stop self.new`: from where it was, not past its end, at a token of the delimiters `stop` (`StopsAt`) or its end |
+| `try_parse` | `result ≡ None → self.new ≡ self.old` |
+| The `Parser`'s other methods | Tested only; they never panic and always end |
 
 `string_round_trip`, `identifier_round_trip` and `name_round_trip` in
 [`cssparser/specs/Lemmas.antt`](cssparser/specs/Lemmas.antt) say that what the serializers write for every text is
@@ -250,7 +268,9 @@ says that the text is that one string token and nothing else, for every value.
 
 `tokenize` calls `token_at` from each token's end until the text ends. The `Parser` holds the list of tokens and
 an index into it; moving past a block keeps a stack of the open brackets, and a closing bracket of another kind is
-content. `token_at` looks at the first byte, as the
+content. A `Parser` also keeps where its part of the tokens ends and which delimiters end it; an inner parser is a
+`Parser` over the same `ParserInput` with another end or other delimiters, so what the closure does to it can't move
+the outer one. `token_at` looks at the first byte, as the
 standard does, and calls a reader: `read_name`, `read_string`, `read_url`, `read_number`, `read_comment` or
 `read_ws`. Each reader goes over the bytes once, keeps the start of the text that it copies as it is, and writes an
 escape's value when the escape ends. Its contract says what it writes and where it ends, by the definition of that
@@ -269,7 +289,10 @@ kind of token as the crate's `ToCss` does.
 | `serialize_name(value, dest)` | Appends `value` as a CSS name, such as a custom property's |
 | `serialize_string(value, dest)` | Appends `value` as a double-quoted CSS string |
 | `to_css(token, dest) -> bool` | Appends the token as CSS; `false`, with nothing written, for a number whose value isn't an integer |
-| `Parser::new(text)` | A parser of the text's tokens |
+| `ParserInput::new(text)`, `Parser::new(&input)` | The text's tokens, and a parser of them |
+| `parse_nested_block(f)`, `enter_nested_block()` | After a token that opens a block: `f` on a parser of the block's content, then on past the block; `None` if `f` gives `None` or leaves tokens |
+| `parse_until_before(delimiters, f)` | `f` on a parser that stops before the first of `delimiters` (`SEMICOLON`, `BANG`, `COMMA`, `CURLY_BRACKET_BLOCK`, joined with `\|`) outside blocks; then on to that delimiter |
+| `try_parse(f)` | `f` on this parser; if it gives `None`, back to where it was |
 | `next()`, `next_including_whitespace()`, `next_including_whitespace_and_comments()` | The next token, skipping whitespace and comments, comments, or nothing; `None` at the end. After a token that opens a block, the next call first moves past that block |
 | `is_exhausted()`, `expect_exhausted()` | Whether only whitespace and comments are left |
 | `position()`, `state()`, `reset(&state)` | Where the next token starts; where the parser stands, and going back there |
@@ -282,11 +305,14 @@ kind of token as the crate's `ToCss` does.
 escapes, bad strings and URLs, numbers at the ends of `i32`, and texts made of random pieces and characters. For
 each text it writes the crate's tokens, their ranges, values and `ToCss` text, and what the three serializers write
 for the text as a value, and a script of random calls of the crate's `Parser` on the text with their results and
-positions. [`tests/vector_test`](tests/vector_test), a program of this library, reads them and compares, 300,000 cases in all, and ends with exit status 0 if each one is the same. Tokens in blocks come from the
-crate's `parse_nested_block`, and the closing bracket from where the parser moves past it. Two kinds of case are
-counted apart and named in the output: what `to_css` writes for a zero with a sign, which this port can't know
-without an `f32`, and texts with `-` before `\` and a newline, which this port reads by CSS Syntax 3, section 4.3.9:
-there the `\` is no escape, so `-` doesn't start an identifier.
+positions. The scripts nest calls of `parse_nested_block`, `parse_until_before` and `try_parse` up to three deep, with
+closures that may fail, and two more scripts go 80 blocks deep. [`tests/vector_test`](tests/vector_test), a program
+of this library, reads them and compares, 300,002 cases in all, and ends with exit status 0 if each one is the same.
+Tokens in blocks come from the crate's `parse_nested_block`, and the closing bracket from where the parser moves past
+it. Three kinds of case are counted apart and named in the output: what `to_css` writes for a zero with a sign, which
+this port can't know without an `f32`; texts with `-` before `\` and a newline, which this port reads by CSS Syntax
+3, section 4.3.9: there the `\` is no escape, so `-` doesn't start an identifier; and scripts on blocks nested past
+the limit of 75, where this port ends each block at its own closing bracket (section 5.4.8).
 
 ## Benchmarks
 

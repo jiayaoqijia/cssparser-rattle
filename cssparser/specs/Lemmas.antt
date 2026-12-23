@@ -17,6 +17,7 @@ from std.Path use ap, refl, ◌∙◌
 
 pub from Rattle.cssparser.specs.Laws.RoundTrip use Clean, Stop
 pub from Rattle.cssparser.specs.Laws.Every use Bytes, Fixed, fix_nul, fix_clean, text_bytes
+pub from Rattle.cssparser.specs.Blocks use AfterBlock, AfterUntil, Inner, StopsAt, Until, after_block, block_close, block_inside, close_le
 
 -- `Bytes v` holds for every text: `text_bytes`. `fix_nul v` is `v` with each NUL as U+FFFD, which is how CSS Syntax 3
 -- reads a NUL; for a text with no NUL it is the text itself: `fix_clean`.
