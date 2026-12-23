@@ -10,7 +10,7 @@ mod parser;
 mod serializer;
 mod tokenizer;
 
-pub use parser::{Parser, ParserState};
+pub use parser::{Parser, ParserInput, ParserState, BANG, COMMA, CURLY_BRACKET_BLOCK, NESTED_BLOCK_LIMIT, SEMICOLON};
 pub use serializer::{serialize_identifier, serialize_name, serialize_string, to_css};
 pub use tokenizer::tokenize;
 

@@ -1,0 +1,86 @@
+-- Copyright 2026 The cssparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The stack of open blocks: one step of it, and the loop of `block_close`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Blocks ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_take, drop_next
+from Rattle.cssparser.crate.needs use
+    parser-block_close-loop-i-preserved-goal, parser-block_close-returns-then-step-goal,
+    parser-step-returns-then-c-ne0-goal
+from Rattle.cssparser.specs use close_in, later, rows, step_of
+from Rattle.cssparser.types use Token
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], cond, drop, eqb, false, inl, inr, length, take, true, ℕ, ◌++◌, ◌+◌, ◌-◌, ◌<◌, ◌∷◌,
+    ◌≡◌, ◌≤◌
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, lengths
+from std.Path use ap, refl, subst, sym, ◌∙◌
+
+-- The tokens from `i` on start with the token at `i`.
+pub rows_next : (t : List (Token × ℕ × ℕ)) (i end : ℕ) (x : Token × ℕ × ℕ) → i < end
+    → get_elem? t i ≡ Some x → rows t i end ≡ x ∷ rows t (i + 1) end
+rows_next t i end x below found = drop_next (take end t) i (at_take t end i below ∙ found)
+
+-- One more token of the block.
+pub close_next : (t : List (Token × ℕ × ℕ)) (i end : ℕ) (st : List ℕ) (x : Token × ℕ × ℕ) → i < end
+    → get_elem? t i ≡ Some x
+    → close_in (rows t i end) st
+      ≡ cond (step_of x.0 st).0 (0, true) (later (close_in (rows t (i + 1) end) (step_of x.0 st).1))
+close_next t i end st x below found = ap (λ l. close_in l st) (rows_next t i end x below found)
+
+-- A step that doesn't end the block leaves a block open.
+pub step_open : (x : Token) (st : List ℕ) → 0 < length st → (step_of x st).0 ≡ false
+    → 0 < length (step_of x st).1
+step_open x st some ends = grind (lengths)
+
+pub parser-step-returns-then-c-ne0 {𝓁} : parser-step-returns-then-c-ne0-goal {𝓁}
+parser-step-returns-then-c-ne0 known =
+  let ce = known.closes-c.ensures.value in
+  let ne = known.len-n.ensures.value in
+  let c0 = known.if-c-ne0.is in
+  elim known.after-if-n-gt0.branch [
+    | inl way ↦
+        let g = get_elem?-eq-get_or known.args.«open».old 0 {n = known.len-n.result - 1}
+            (omega (ne, way.if-n-gt0.is)) in
+        grind_qf (ce, ne, c0, g, way.deref.ensures.value, way.element-value.is, way.if-deref-c.is, way.if-n-eq1.is,
+            way.pop.ensures.rest, way.if-n-gt0.is)
+    | inr way ↦
+        elim way.not-then-n-gt0.branch [
+          | inl w ↦ grind_qf (ce, ne, c0, w.if-n-gt0.is, way.«end-open»)
+          | inr w ↦
+              let g = get_elem?-eq-get_or known.args.«open».old 0 {n = known.len-n.result - 1}
+                  (omega (ne, w.if-n-gt0.is)) in
+              grind_qf (ce, ne, c0, g, w.deref.ensures.value, w.element-value.is, w.if-deref-c.is, w.if-n-gt0.is,
+                  way.«end-open»)
+        ]
+  ]
+
+pub parser-block_close-returns-then-step {𝓁} : parser-block_close-returns-then-step-goal {𝓁}
+parser-block_close-returns-then-step known =
+  let inv = known.loop-i.invariant in
+  let found : get_elem? known.args.tokens.now known.loop-i.i ≡ Some known.element-value.value =
+      subst (λ l. get_elem? l known.loop-i.i ≡ Some known.element-value.value) known.deref.ensures.value
+        known.element-value.is in
+  let cr = close_next known.args.tokens.now known.loop-i.i known.args.end known.loop-i.«open» known.element-value.value
+      known.loop-i-test.is found in
+  let s = known.step.ensures.value in
+  grind_qf (inv.4, cr, s, known.if-step.is)
+
+pub parser-block_close-loop-i-preserved {𝓁} : parser-block_close-loop-i-preserved-goal {𝓁}
+parser-block_close-loop-i-preserved known =
+  let inv = known.loop-i.invariant in
+  let found : get_elem? known.args.tokens.now known.loop-i.i ≡ Some known.element-value.value =
+      subst (λ l. get_elem? l known.loop-i.i ≡ Some known.element-value.value) known.deref.ensures.value
+        known.element-value.is in
+  let cr = close_next known.args.tokens.now known.loop-i.i known.args.end known.loop-i.«open» known.element-value.value
+      known.loop-i-test.is found in
+  let s = known.step.ensures.value in
+  let f0 : (step_of known.element-value.value.0 known.loop-i.«open»).0 ≡ false =
+      ap (λ p. p.0) (sym s) ∙ known.if-step.is in
+  let f1 : (step_of known.element-value.value.0 known.loop-i.«open»).1 ≡ known.borrow-step.new = ap (λ p. p.1) (sym s) in
+  let op = step_open known.element-value.value.0 known.loop-i.«open» inv.3 f0 in
+  (omega (inv.0, known.i.is), omega (known.loop-i-test.is, known.i.is), inv.2, subst (λ l. 0 < length l) f1 op,
+   grind_qf (inv.4, cr, f0, f1, known.i.is))

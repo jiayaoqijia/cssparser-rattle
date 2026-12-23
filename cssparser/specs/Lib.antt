@@ -7,6 +7,7 @@ pub mod Steps
 pub mod Shrink
 pub mod Lex
 pub mod Write
+pub mod Blocks
 pub mod Laws
 pub mod Lemmas
 
@@ -15,3 +16,4 @@ pub from Steps use *
 pub from Shrink use *
 pub from Lex use *
 pub from Write use *
+pub from Blocks use *

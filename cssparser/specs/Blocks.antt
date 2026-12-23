@@ -1,0 +1,203 @@
+-- Copyright 2026 The cssparser-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Blocks over the list of tokens alone (CSS Syntax 3, 5.4.8, "consume a simple block"): a stack of the open
+-- brackets; a closing bracket ends the block on top of the stack if it is of its kind, and is content otherwise.
+
+from Prim.Native.Nat use suc, zero
+from Rattle.cssparser.types use Token, Ident, AtKeyword, Hash, IDHash, QuotedString, UnquotedUrl, Delim, Number,
+    Percentage, Dimension, WhiteSpace, Comment, Colon, Semicolon, Comma, IncludeMatch, DashMatch, PrefixMatch,
+    SuffixMatch, SubstringMatch, CDO, CDC, Function, ParenthesisBlock, SquareBracketBlock, CurlyBracketBlock, BadUrl,
+    BadString, CloseParenthesis, CloseSquareBracket, CloseCurlyBracket
+from RattleGenerated.Prelude use
+    Bool, List, None, Option, Some, [], bit_and, cond, drop, eqb, false, leb, length, not, take, true, ℕ, ◌&&◌, ◌||◌, ◌++◌, ◌+◌, ◌-◌,
+    ◌<◌, ◌∷◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.List use get_elem?, get_or, lengths
+
+-- The block that a token opens: 1 for `(` and functions, 2 for `[`, 3 for `{`, else 0
+abbrev pub opens_of : Token → ℕ
+opens_of (Ident x0) = 0
+opens_of (AtKeyword x0) = 0
+opens_of (Hash x0) = 0
+opens_of (IDHash x0) = 0
+opens_of (QuotedString x0) = 0
+opens_of (UnquotedUrl x0) = 0
+opens_of (Delim x0) = 0
+opens_of (Number x0 x1) = 0
+opens_of (Percentage x0 x1) = 0
+opens_of (Dimension x0 x1 x2) = 0
+opens_of (WhiteSpace x0) = 0
+opens_of (Comment x0) = 0
+opens_of Colon = 0
+opens_of Semicolon = 0
+opens_of Comma = 0
+opens_of IncludeMatch = 0
+opens_of DashMatch = 0
+opens_of PrefixMatch = 0
+opens_of SuffixMatch = 0
+opens_of SubstringMatch = 0
+opens_of CDO = 0
+opens_of CDC = 0
+opens_of (Function x0) = 1
+opens_of ParenthesisBlock = 1
+opens_of SquareBracketBlock = 2
+opens_of CurlyBracketBlock = 3
+opens_of (BadUrl x0) = 0
+opens_of (BadString x0) = 0
+opens_of CloseParenthesis = 0
+opens_of CloseSquareBracket = 0
+opens_of CloseCurlyBracket = 0
+
+-- The block that a token closes, counted as `opens_of` counts
+abbrev pub closes_of : Token → ℕ
+closes_of (Ident x0) = 0
+closes_of (AtKeyword x0) = 0
+closes_of (Hash x0) = 0
+closes_of (IDHash x0) = 0
+closes_of (QuotedString x0) = 0
+closes_of (UnquotedUrl x0) = 0
+closes_of (Delim x0) = 0
+closes_of (Number x0 x1) = 0
+closes_of (Percentage x0 x1) = 0
+closes_of (Dimension x0 x1 x2) = 0
+closes_of (WhiteSpace x0) = 0
+closes_of (Comment x0) = 0
+closes_of Colon = 0
+closes_of Semicolon = 0
+closes_of Comma = 0
+closes_of IncludeMatch = 0
+closes_of DashMatch = 0
+closes_of PrefixMatch = 0
+closes_of SuffixMatch = 0
+closes_of SubstringMatch = 0
+closes_of CDO = 0
+closes_of CDC = 0
+closes_of (Function x0) = 0
+closes_of ParenthesisBlock = 0
+closes_of SquareBracketBlock = 0
+closes_of CurlyBracketBlock = 0
+closes_of (BadUrl x0) = 0
+closes_of (BadString x0) = 0
+closes_of CloseParenthesis = 1
+closes_of CloseSquareBracket = 2
+closes_of CloseCurlyBracket = 3
+
+-- The delimiter that a token is: 1 `;`, 2 `!`, 4 `,`, 8 `{`, else 0
+abbrev pub delim_of : Token → ℕ
+delim_of (Ident x0) = 0
+delim_of (AtKeyword x0) = 0
+delim_of (Hash x0) = 0
+delim_of (IDHash x0) = 0
+delim_of (QuotedString x0) = 0
+delim_of (UnquotedUrl x0) = 0
+delim_of (Delim c) = cond (eqb c 33) 2 0
+delim_of (Number x0 x1) = 0
+delim_of (Percentage x0 x1) = 0
+delim_of (Dimension x0 x1 x2) = 0
+delim_of (WhiteSpace x0) = 0
+delim_of (Comment x0) = 0
+delim_of Colon = 0
+delim_of Semicolon = 1
+delim_of Comma = 4
+delim_of IncludeMatch = 0
+delim_of DashMatch = 0
+delim_of PrefixMatch = 0
+delim_of SuffixMatch = 0
+delim_of SubstringMatch = 0
+delim_of CDO = 0
+delim_of CDC = 0
+delim_of (Function x0) = 0
+delim_of ParenthesisBlock = 0
+delim_of SquareBracketBlock = 0
+delim_of CurlyBracketBlock = 8
+delim_of (BadUrl x0) = 0
+delim_of (BadString x0) = 0
+delim_of CloseParenthesis = 0
+delim_of CloseSquareBracket = 0
+delim_of CloseCurlyBracket = 0
+
+abbrev pub top : List ℕ → ℕ
+top st = get_or st (length st - 1) 0
+
+abbrev pub pop : List ℕ → List ℕ
+pop st = take (length st - 1) st
+
+abbrev pub later : ℕ × Bool → ℕ × Bool
+later p = (suc p.0, p.1)
+
+-- One token in a block with the stack `st` of open blocks: whether it closes the block at the bottom, and the stack
+-- after it
+abbrev pub step_of : Token → List ℕ → Bool × List ℕ
+step_of t st =
+    cond (eqb (closes_of t) 0)
+      (false, cond (eqb (opens_of t) 0) st (st ++ [ opens_of t ]))
+      (cond (not (eqb (length st) 0) && eqb (top st) (closes_of t))
+        (cond (eqb (length st) 1) (true, st) (false, pop st))
+        (false, st))
+
+-- In tokens `rows` with the stack `st` of open blocks: how many tokens come before the closing bracket of the
+-- block at the bottom of the stack, and whether there is one (else: all of them)
+abbrev pub close_in : List (Token × ℕ × ℕ) → List ℕ → ℕ × Bool
+close_in [] st = (0, false)
+close_in (x ∷ r) st = cond (step_of x.0 st).0 (0, true) (later (close_in r (step_of x.0 st).1))
+
+-- The tokens from `from` to `end`
+abbrev pub rows : List (Token × ℕ × ℕ) → ℕ → ℕ → List (Token × ℕ × ℕ)
+rows t from end = drop from (take end t)
+
+-- A block of kind `kind` whose content starts at `from`, in tokens up to `end`: where its closing bracket is (or
+-- `end`), and whether it has one
+abbrev pub block_close : List (Token × ℕ × ℕ) → ℕ → ℕ → ℕ → ℕ × Bool
+block_close t from end kind = (from + (close_in (rows t from end) [ kind ]).0, (close_in (rows t from end) [ kind ]).1)
+
+-- Where the parser goes on after such a block: past its closing bracket, or at `end`
+abbrev pub after_block : List (Token × ℕ × ℕ) → ℕ → ℕ → ℕ → ℕ
+after_block t from end kind = cond (block_close t from end kind).1 (suc (block_close t from end kind).0) end
+
+-- ---- Parsers
+
+-- What a proof sees of a parser: its input (the tokens and the text's length), where it is, where its part ends, the
+-- kind of block that its last token opened (or 0), its delimiters and its depth in blocks
+abbrev pub Input : Type 0
+Input = List (Token × ℕ × ℕ) × ℕ
+
+abbrev pub PModel : Type 0
+PModel = Input × ℕ × ℕ × ℕ × ℕ × ℕ
+
+-- The inner parser of the block that the last token of `o` opened: the same input, from where `o` is to the block's
+-- closing bracket, or to where `o` ends
+abbrev pub Inner : PModel → PModel → Type 0
+Inner o p = (o.3 ≡ 0 → ⊥) × (p.0 ≡ o.0) × (p.1 ≡ o.1) × (p.2 ≡ (block_close o.0.0 o.1 o.2 o.3).0) × (p.3 ≡ 0)
+    × (p.4 ≡ 0) × (p.5 ≡ suc o.5)
+
+-- After `parse_nested_block`: the same input, part and delimiters, and past the block that the last token opened;
+-- where there was none, or blocks are nested too deep, where it was
+abbrev pub AfterBlock : PModel → PModel → Type 0
+AfterBlock o n = (n.0 ≡ o.0) × (n.1 ≡ cond (eqb o.3 0 || leb 75 o.5) o.1 (after_block o.0.0 o.1 o.2 o.3)) × (n.2 ≡ o.2)
+    × (n.3 ≡ 0) × (n.4 ≡ o.4) × (n.5 ≡ o.5)
+
+-- The inner parser of `parse_until_before`: `o` with the delimiters `stop`
+abbrev pub Until : PModel → ℕ → PModel → Type 0
+Until o stop p = (p.0 ≡ o.0) × (p.1 ≡ o.1) × (p.2 ≡ o.2) × (p.3 ≡ o.3) × (p.4 ≡ stop) × (p.5 ≡ o.5)
+
+-- At `i`, before `end`, is a token that is one of the delimiters `stop`.
+abbrev pub StopsAt : List (Token × ℕ × ℕ) → ℕ → ℕ → ℕ → Type 0
+StopsAt t i end stop = i < end → (x : Token × ℕ × ℕ) → get_elem? t i ≡ Some x → bit_and (delim_of x.0) stop ≡ 0 → ⊥
+
+-- After `parse_until_before` with the delimiters `stop`: the same input, part and delimiters, on from where it was,
+-- not past its end, and at its end or one of the delimiters
+abbrev pub AfterUntil : PModel → ℕ → PModel → Type 0
+AfterUntil o stop n = (n.0 ≡ o.0) × (o.1 ≤ n.1) × (n.1 ≤ o.2) × (n.2 ≡ o.2) × (n.3 ≡ 0) × (n.4 ≡ o.4) × (n.5 ≡ o.5)
+    × StopsAt o.0.0 n.1 o.2 stop
+
+-- ---- Laws
+
+-- A block's closing bracket is among its tokens.
+pub close_le : (r : List (Token × ℕ × ℕ)) (st : List ℕ) → (close_in r st).0 ≤ length r
+close_le [] st = omega
+close_le (x ∷ r) st = grind (close_le r (step_of x.0 st).1)
+
+-- The inner parser of a block ends inside the outer one: at the block's closing bracket or the outer end.
+pub block_inside : (t : List (Token × ℕ × ℕ)) (from end kind : ℕ) → from ≤ end → end ≤ length t
+    → (from ≤ (block_close t from end kind).0) × ((block_close t from end kind).0 ≤ end)
+block_inside t from end kind a b = (omega, grind (lengths, close_le (rows t from end) [ kind ]))

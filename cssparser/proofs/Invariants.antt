@@ -7,9 +7,9 @@ mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.core.specs.Text.Str use IsBoundary, between, is_utf8
-from Rattle.cssparser.crate.given use parser-block_end-given, parser-skip_from-given, tokenizer-read_comment-given, tokenizer-read_name-given, serializer-write_from-given, serializer-push_decimal-size-type, tokenizer-read_digits-given, tokenizer-tokenize-given, tokenizer-read_remnants-given, tokenizer-read_string-given, tokenizer-read_url-given,
+from Rattle.cssparser.crate.given use parser-block_close-given, parser-skip_from-given, parser-until_stop-given, tokenizer-read_comment-given, tokenizer-read_name-given, serializer-write_from-given, serializer-push_decimal-size-type, tokenizer-read_digits-given, tokenizer-tokenize-given, tokenizer-read_remnants-given, tokenizer-read_string-given, tokenizer-read_url-given,
     tokenizer-read_ws-given, tokenizer-skip_ws-given
-from Rattle.cssparser.specs use each, write_byte, Chain, kinds, lex, spans, tokens, cap, digits_from, BodyAt, NameAt, remnants, skip_ws, string_body, url_body, comment_body, esc_of, name, plain, pre, ws_run
+from Rattle.cssparser.specs use block_close, close_in, rows, each, write_byte, Chain, kinds, lex, spans, tokens, cap, digits_from, BodyAt, NameAt, remnants, skip_ws, string_body, url_body, comment_body, esc_of, name, plain, pre, ws_run
 from RattleGenerated.Prelude use cond, eqb, true, ◌++◌, ◌*◌, ◌^◌, ◌⊎◌
 from native.List use drop, length
 from std.Path use ◌≡◌
@@ -98,12 +98,22 @@ serializer-push_decimal-size = λ n out. n
 
 abbrev pub parser-skip_from {𝓁} : parser-skip_from-given {𝓁, _}
 parser-skip_from = record {
-  loop-i = λ now. now.args.from ≤ now.i;
-  loop-i-measure = λ now. length now.tokens - now.i;
+  loop-i = λ now. (now.args.from ≤ now.i) × (now.i ≤ now.end) × (now.end ≤ length now.tokens.now);
+  loop-i-measure = λ now. now.end - now.i;
 }
 
-abbrev pub parser-block_end {𝓁} : parser-block_end-given {𝓁, _}
-parser-block_end = record {
-  loop-i = λ now. now.args.from ≤ now.i;
-  loop-i-measure = λ now. length now.tokens - now.i;
+abbrev pub parser-until_stop {𝓁} : parser-until_stop-given {𝓁, _}
+parser-until_stop = record {
+  loop-i = λ now. (now.args.from ≤ now.i) × (now.i ≤ now.end) × (now.end ≤ length now.tokens.now);
+  loop-i-measure = λ now. now.end - now.i;
+}
+
+abbrev pub parser-block_close {𝓁} : parser-block_close-given {𝓁, _}
+parser-block_close = record {
+  loop-i = λ now. (now.args.from ≤ now.i) × (now.i ≤ now.end) × (now.end ≤ length now.tokens.now)
+    × (0 < length now.open)
+    × (block_close now.tokens.now now.args.from now.end now.args.kind
+       ≡ (now.i + (close_in (rows now.tokens.now now.i now.end) now.open).0,
+          (close_in (rows now.tokens.now now.i now.end) now.open).1));
+  loop-i-measure = λ now. now.end - now.i;
 }

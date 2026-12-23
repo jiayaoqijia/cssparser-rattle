@@ -10,6 +10,7 @@ pub mod Strings
 pub mod Urls
 pub mod Tokens
 pub mod Serial
+pub mod Blocks
 
 from Rattle.core.specs.Lemmas.Auto use auto
 from native.List use elements, lengths
@@ -21,5 +22,6 @@ pub from Rattle.cssparser.crate.proofs.Bodies use *
 pub from Rattle.cssparser.crate.proofs.Strings use *
 pub from Rattle.cssparser.crate.proofs.Urls use *
 pub from Rattle.cssparser.crate.proofs.Serial use *
+pub from Rattle.cssparser.crate.proofs.Blocks use *
 
 pub ruleset default_tactic = (auto, append-nil, append_assoc, elements, lengths)

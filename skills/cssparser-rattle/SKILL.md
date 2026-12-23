@@ -9,7 +9,9 @@ license: GPL-3.0-only
 A tokenizer that follows CSS Syntax Level 3's "consume a token", and the serializers `serialize_identifier`,
 `serialize_name`, `serialize_string` and `to_css`. The tokens of every text are proved to be those of one
 definition, their ranges to cover the text without a gap, and what the serializers write to be read back as the same
-value. The `Parser` over the tokens is tested against the crate. There is no `f32` value of a number and no color.
+value. Where the inner parsers of `parse_nested_block` and `parse_until_before` start and end, and where the outer
+parser goes on, is proved over the list of tokens; the tokens the `Parser` gives are tested against the crate. There
+is no `f32` value of a number and no color.
 
 ## Set up
 
@@ -59,11 +61,15 @@ let written = to_css(&token, &mut out);             // false, with nothing writt
 - **A number is `Number(has_sign, int_value)`**, `Percentage` the same, and `Dimension(has_sign, int_value, unit)`.
   There is no `f32`, so a zero with a sign is written `+0`.
 - **The serializers return nothing**: they can't fail.
-- **`Parser::new(text)`** gives the tokens one by one: `next()` (no whitespace or comments),
-  `next_including_whitespace()`, `next_including_whitespace_and_comments()`, each `None` at the end, and after a
-  token that opens a block the next call moves past the block. `expect_ident()` and the other `expect_*` give
-  `Option` or `bool`; `state()` and `reset(&state)` stand in for `try_parse`. It is tested only, and has no
-  `parse_nested_block` yet.
+- **`let input = ParserInput::new(text); let mut p = Parser::new(&input);`** gives the tokens one by one:
+  `next()` (no whitespace or comments), `next_including_whitespace()`, `next_including_whitespace_and_comments()`,
+  each `None` at the end, and after a token that opens a block the next call moves past the block. `expect_ident()`
+  and the other `expect_*` give `Option` or `bool`.
+- **Blocks**: after a token that opens one, `p.parse_nested_block(|q| ...)` runs the closure on a parser of the
+  block's content, which must leave only whitespace and comments, and then goes on past the block.
+  `p.parse_until_before(SEMICOLON | COMMA, |q| ...)` stops the inner parser before those delimiters outside blocks.
+  `p.try_parse(|q| ...)` goes back if the closure gives `None`. Closures give `Option<R>`, and `None` stands for the
+  crate's error. A closure's `requires` may assume `specs.Inner` or `specs.Until` of the parser it gets.
 
 ## Prove with it
 
